@@ -157,7 +157,7 @@
     const taken = game.history.filter((h) => h.color === color && h.captured).map((h) => h.captured);
     taken.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     caps.textContent = taken.map(glyph).join('');
-    caps.style.color = color === 'w' ? '#8a817a' : '#e9e4da';
+    caps.style.color = color === 'w' ? '#8b958e' : '#e6e4d9';
     el.appendChild(caps);
   }
 
@@ -202,7 +202,9 @@
         : 'Click a piece, then a highlighted square.';
       return;
     }
-    el.textContent = '';
+    el.textContent = !LOCAL && !net.loaded ? ''
+      : !LOCAL && !net.you ? 'You’re watching this game.'
+      : `Waiting for ${NAME[game.turn]} to move…`;
   }
 
   function renderMoves() {
