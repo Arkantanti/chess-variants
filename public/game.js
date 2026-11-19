@@ -1,0 +1,343 @@
+/*
+ * Gravity Chess — rules engine.
+ *
+ * Shared by the browser (window.GravityChess) and the Node server (require).
+ * Pure functions only: every call that changes the game returns a NEW state.
+ *
+ * Variant rules:
+ *  - Standard chess movement, castling, en passant and promotion.
+ *  - No check / checkmate. Moves that leave your king attacked are allowed.
+ *    You win by CAPTURING the opponent's king.
+ *  - After every move, gravity pulls every non-pawn piece (both colours)
+ *    sideways along its rank until it hits another piece or the board edge.
+ *    Pawns ignore gravity and act as walls.
+ *  - Gravity starts pointing toward the h-file (kingside, "to the right" from
+ *    White's seat). After every FLIP_EVERY moves (one move = one player's turn)
+ *    it flips; the flipped gravity is applied immediately after that move.
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.GravityChess = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const FLIP_EVERY = 7;
+  const FILES = 'abcdefgh';
+  const PROMOS = ['Q', 'R', 'B', 'N'];
+
+  const sq = (r, f) => FILES[f] + (r + 1);
+  const parse = (s) => {
+    if (typeof s !== 'string' || !/^[a-h][1-8]$/.test(s)) return null;
+    return [parseInt(s[1], 10) - 1, FILES.indexOf(s[0])];
+  };
+  const inside = (r, f) => r >= 0 && r < 8 && f >= 0 && f < 8;
+  const other = (c) => (c === 'w' ? 'b' : 'w');
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+
+  const KNIGHT = [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
+  const KING = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+
+  function newGame(flipEvery) {
+    const back = ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R'];
+    const board = Array.from({ length: 8 }, () => Array(8).fill(null));
+    for (let f = 0; f < 8; f++) {
+      board[0][f] = { t: back[f], c: 'w', m: false };
+      board[1][f] = { t: 'P', c: 'w', m: false };
+      board[6][f] = { t: 'P', c: 'b', m: false };
+      board[7][f] = { t: back[f], c: 'b', m: false };
+    }
+    return {
+      board,              // board[rank][file], rank 0 = rank "1", file 0 = "a"
+      turn: 'w',
+      moveCount: 0,       // number of single-player moves made so far
+      gravity: 1,         // +1 = toward h-file (kingside), -1 = toward a-file
+      flipEvery: flipEvery || FLIP_EVERY,
+      enPassant: null,    // square a pawn may capture onto en passant, e.g. "e3"
+      status: 'playing',  // 'playing' | 'over'
+      winner: null,       // 'w' | 'b' | null (draw)
+      reason: null,
+      history: [],
+      lastMove: null,
+    };
+  }
+
+  /** Is square (r,f) attacked by any piece of colour `by`? */
+  function isAttacked(board, r, f, by) {
+    const pawnDir = by === 'w' ? 1 : -1;
+    for (const df of [-1, 1]) {
+      const pr = r - pawnDir, pf = f + df;
+      if (inside(pr, pf)) {
+        const p = board[pr][pf];
+        if (p && p.c === by && p.t === 'P') return true;
+      }
+    }
+    for (const [dr, df] of KNIGHT) {
+      const p = inside(r + dr, f + df) && board[r + dr][f + df];
+      if (p && p.c === by && p.t === 'N') return true;
+    }
+    for (const [dr, df] of KING) {
+      const p = inside(r + dr, f + df) && board[r + dr][f + df];
+      if (p && p.c === by && p.t === 'K') return true;
+    }
+    const rays = (dirs, types) => {
+      for (const [dr, df] of dirs) {
+        let tr = r + dr, tf = f + df;
+        while (inside(tr, tf)) {
+          const p = board[tr][tf];
+          if (p) {
+            if (p.c === by && types.includes(p.t)) return true;
+            break;
+          }
+          tr += dr; tf += df;
+        }
+      }
+      return false;
+    };
+    return rays(ORTHO, ['R', 'Q']) || rays(DIAG, ['B', 'Q']);
+  }
+
+  /** All moves for the piece on (r,f). No check filtering — kings may be captured. */
+  function pieceMoves(state, r, f) {
+    const b = state.board;
+    const p = b[r][f];
+    if (!p) return [];
+    const out = [];
+    const from = sq(r, f);
+    const add = (tr, tf, extra) => out.push(Object.assign({ from, to: sq(tr, tf) }, extra));
+
+    if (p.t === 'P') {
+      const dir = p.c === 'w' ? 1 : -1;
+      const startRank = p.c === 'w' ? 1 : 6;
+      const lastRank = p.c === 'w' ? 7 : 0;
+      const addPawn = (tr, tf, extra) => {
+        if (tr === lastRank) PROMOS.forEach((pr) => add(tr, tf, Object.assign({ promo: pr }, extra)));
+        else add(tr, tf, extra);
+      };
+      if (inside(r + dir, f) && !b[r + dir][f]) {
+        addPawn(r + dir, f);
+        if (r === startRank && !b[r + 2 * dir][f]) add(r + 2 * dir, f, { double: true });
+      }
+      for (const df of [-1, 1]) {
+        const tr = r + dir, tf = f + df;
+        if (!inside(tr, tf)) continue;
+        const t = b[tr][tf];
+        if (t && t.c !== p.c) addPawn(tr, tf);
+        else if (!t && state.enPassant === sq(tr, tf)) {
+          const victim = b[r][tf];
+          if (victim && victim.t === 'P' && victim.c !== p.c) add(tr, tf, { ep: true });
+        }
+      }
+      return out;
+    }
+
+    const step = (dirs) => {
+      for (const [dr, df] of dirs) {
+        const tr = r + dr, tf = f + df;
+        if (!inside(tr, tf)) continue;
+        const t = b[tr][tf];
+        if (!t || t.c !== p.c) add(tr, tf);
+      }
+    };
+    const slide = (dirs) => {
+      for (const [dr, df] of dirs) {
+        let tr = r + dr, tf = f + df;
+        while (inside(tr, tf)) {
+          const t = b[tr][tf];
+          if (!t) add(tr, tf);
+          else { if (t.c !== p.c) add(tr, tf); break; }
+          tr += dr; tf += df;
+        }
+      }
+    };
+
+    switch (p.t) {
+      case 'N': step(KNIGHT); break;
+      case 'B': slide(DIAG); break;
+      case 'R': slide(ORTHO); break;
+      case 'Q': slide(ORTHO); slide(DIAG); break;
+      case 'K': {
+        step(KING);
+        // Castling: king and rook never moved (gravity counts as moving!),
+        // squares between empty, king not passing through attacked squares.
+        const home = p.c === 'w' ? 0 : 7;
+        if (!p.m && r === home && f === 4) {
+          const opp = other(p.c);
+          const safe = (...files) => files.every((ff) => !isAttacked(b, home, ff, opp));
+          const rookOk = (rf) => { const rk = b[home][rf]; return rk && rk.t === 'R' && rk.c === p.c && !rk.m; };
+          if (rookOk(7) && !b[home][5] && !b[home][6] && safe(4, 5, 6)) add(home, 6, { castle: 'K' });
+          if (rookOk(0) && !b[home][1] && !b[home][2] && !b[home][3] && safe(4, 3, 2)) add(home, 2, { castle: 'Q' });
+        }
+        break;
+      }
+    }
+    return out;
+  }
+
+  /** Every move available to `color` (defaults to side to move). */
+  function legalMoves(state, color) {
+    if (state.status !== 'playing') return [];
+    color = color || state.turn;
+    const moves = [];
+    for (let r = 0; r < 8; r++)
+      for (let f = 0; f < 8; f++) {
+        const p = state.board[r][f];
+        if (p && p.c === color) moves.push(...pieceMoves(state, r, f));
+      }
+    return moves;
+  }
+
+  /** Moves for the piece on a square (only if it belongs to the side to move). */
+  function movesFrom(state, square) {
+    const pos = parse(square);
+    if (!pos || state.status !== 'playing') return [];
+    const p = state.board[pos[0]][pos[1]];
+    if (!p || p.c !== state.turn) return [];
+    return pieceMoves(state, pos[0], pos[1]);
+  }
+
+  /**
+   * Slide all non-pawn pieces along their rank in direction `dir`.
+   * Pieces nearest the "floor" settle first so pieces stack up against each other.
+   * Mutates `board`; returns the list of slides [{from, to}].
+   */
+  function applyGravity(board, dir) {
+    const slides = [];
+    const order = dir > 0 ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+    for (let r = 0; r < 8; r++) {
+      for (const f of order) {
+        const p = board[r][f];
+        if (!p || p.t === 'P') continue;
+        let nf = f;
+        while (inside(r, nf + dir) && !board[r][nf + dir]) nf += dir;
+        if (nf !== f) {
+          board[r][nf] = p;
+          board[r][f] = null;
+          p.m = true;
+          slides.push({ from: sq(r, f), to: sq(r, nf) });
+        }
+      }
+    }
+    return slides;
+  }
+
+  function notation(rec) {
+    if (rec.castle) return rec.castle === 'K' ? 'O-O' : 'O-O-O';
+    const letter = rec.piece === 'P' ? '' : rec.piece;
+    let s = letter + rec.from + (rec.captured ? 'x' : '-') + rec.to;
+    if (rec.ep) s += ' e.p.';
+    if (rec.promo) s += '=' + rec.promo;
+    if (rec.captured === 'K') s += ' #';
+    return s;
+  }
+
+  /**
+   * Play a move {from, to, promo?}. Returns {ok:true, state} or {ok:false, error}.
+   * The returned state's lastMove describes what happened (incl. gravity slides).
+   */
+  function applyMove(state, input) {
+    if (!input || state.status !== 'playing') return { ok: false, error: 'The game is over.' };
+    const fromPos = parse(input.from), toPos = parse(input.to);
+    if (!fromPos || !toPos) return { ok: false, error: 'Bad square.' };
+    const p = state.board[fromPos[0]][fromPos[1]];
+    if (!p) return { ok: false, error: 'No piece there.' };
+    if (p.c !== state.turn) return { ok: false, error: 'Not your turn.' };
+
+    const cands = pieceMoves(state, fromPos[0], fromPos[1]).filter((m) => m.to === input.to);
+    if (!cands.length) return { ok: false, error: 'Illegal move.' };
+    let mv = cands[0];
+    if (mv.promo) {
+      mv = cands.find((m) => m.promo === (input.promo || 'Q'));
+      if (!mv) return { ok: false, error: 'Bad promotion piece.' };
+    }
+
+    const s = clone(state);
+    const b = s.board;
+    const [fr, ff] = fromPos;
+    const [tr, tf] = toPos;
+    const piece = b[fr][ff];
+    let captured = b[tr][tf];
+    b[fr][ff] = null;
+
+    const rec = {
+      n: s.moveCount + 1,
+      color: piece.c,
+      piece: piece.t,
+      from: mv.from,
+      to: mv.to,
+      captured: null,
+      promo: mv.promo || null,
+      castle: mv.castle || null,
+      ep: !!mv.ep,
+      rook: null,          // {from, to} for castling
+      flipped: false,
+      gravity: [],         // slides applied after this move
+      gravityDir: s.gravity,
+    };
+
+    if (mv.ep) {
+      captured = b[fr][tf];
+      b[fr][tf] = null;
+    }
+    if (mv.castle) {
+      const rf = mv.castle === 'K' ? 7 : 0, rt = mv.castle === 'K' ? 5 : 3;
+      b[fr][rt] = b[fr][rf];
+      b[fr][rf] = null;
+      b[fr][rt].m = true;
+      rec.rook = { from: sq(fr, rf), to: sq(fr, rt) };
+    }
+    piece.m = true;
+    if (mv.promo) piece.t = mv.promo;
+    b[tr][tf] = piece;
+
+    rec.captured = captured ? captured.t : null;
+    s.enPassant = mv.double ? sq((fr + tr) / 2, ff) : null;
+    s.moveCount += 1;
+
+    if (captured && captured.t === 'K') {
+      s.status = 'over';
+      s.winner = piece.c;
+      s.reason = 'king captured';
+    } else {
+      if (s.moveCount % s.flipEvery === 0) {
+        s.gravity = -s.gravity;
+        rec.flipped = true;
+      }
+      rec.gravityDir = s.gravity;
+      rec.gravity = applyGravity(b, s.gravity);
+      s.turn = other(s.turn);
+      if (!legalMoves(s).length) {
+        s.status = 'over';
+        s.winner = null;
+        s.reason = 'no moves available';
+      }
+    }
+
+    rec.san = notation(rec);
+    s.history.push(rec);
+    s.lastMove = rec;
+    return { ok: true, state: s };
+  }
+
+  function resign(state, color) {
+    if (state.status !== 'playing') return state;
+    const s = clone(state);
+    s.status = 'over';
+    s.winner = other(color);
+    s.reason = 'resignation';
+    return s;
+  }
+
+  /** Square where the piece that just moved ended up after gravity. */
+  function landingSquare(rec) {
+    if (!rec) return null;
+    const slide = rec.gravity.find((g) => g.from === rec.to);
+    return slide ? slide.to : rec.to;
+  }
+
+  return {
+    FLIP_EVERY, FILES, sq, parse, other,
+    newGame, legalMoves, movesFrom, applyMove, applyGravity, isAttacked, resign, landingSquare,
+  };
+});

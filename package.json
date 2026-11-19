@@ -1,0 +1,15 @@
+{
+  "name": "gravity-chess",
+  "version": "1.0.0",
+  "description": "Chess with sideways gravity that flips every 7 moves. Win by capturing the king.",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
