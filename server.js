@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /*
- * Gravity Chess — tiny multiplayer server. Zero npm dependencies (Node >= 18).
+ * Chess Variants — tiny multiplayer server. Zero npm dependencies (Node >= 18).
  *
  *   node server.js            -> http://localhost:3000
  *   PORT=8080 node server.js  -> custom port
  *
- * Holds ONE game in memory. The first two browsers to open the page become
- * White and Black; anyone else spectates. Moves are validated server-side with
+ * Holds ONE game in memory. Someone picks a variant on the home screen
+ * (POST /api/create) and sits as White; the next player to join is Black;
+ * anyone else spectates. Moves are validated server-side with
  * the same engine the browser uses (public/game.js). Updates are pushed with
  * Server-Sent Events, so it works through Codespaces / tunnels / proxies.
  */
@@ -22,8 +23,8 @@ const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SEAT_TIMEOUT_MS = 15000; // a seat whose player is offline this long can be taken
 
-let game = GC.newGame();
-let gameNo = 1;
+let game = null;   // created from the home screen via POST /api/create
+let gameNo = 0;
 const seats = { w: null, b: null }; // { token, lastSeen }
 const clients = new Set();           // { res, token }
 
@@ -85,6 +86,12 @@ function seatFree(c) {
   return !isOnline(s.token) && Date.now() - s.lastSeen > SEAT_TIMEOUT_MS;
 }
 
+// A game that has started and still has a player around must not be replaced.
+function gameLocked() {
+  if (!game || game.status !== 'playing' || game.moveCount === 0) return false;
+  return !(seatFree('w') && seatFree('b'));
+}
+
 function join(token) {
   const mine = colorOf(token);
   if (mine) { seats[mine].lastSeen = Date.now(); return mine; }
@@ -98,14 +105,29 @@ function join(token) {
 }
 
 const api = {
+  // Start a game of a variant with options. The creator sits as White.
+  async 'POST /api/create'(body) {
+    if (!validToken(body.token)) return [400, { error: 'Bad token.' }];
+    if (!GC.getVariant(body.variant)) return [400, { error: 'Unknown variant.' }];
+    if (gameLocked()) return [409, { error: 'A game is already being played on this server. Join or watch it instead.' }];
+    game = GC.newGame(body.variant, body.options);
+    gameNo += 1;
+    seats.w = { token: body.token, lastSeen: Date.now() };
+    seats.b = null;
+    broadcast();
+    return [200, { color: 'w' }];
+  },
+
   async 'POST /api/join'(body) {
     if (!validToken(body.token)) return [400, { error: 'Bad token.' }];
+    if (!game) return [409, { error: 'No game has been started on this server yet.' }];
     const color = join(body.token);
     broadcast();
     return [200, { color }];
   },
 
   async 'POST /api/move'(body) {
+    if (!game) return [409, { error: 'No game in progress.' }];
     const color = colorOf(body.token);
     if (!color) return [403, { error: 'You are spectating.' }];
     if (game.turn !== color) return [409, { error: 'Not your turn.' }];
@@ -117,6 +139,7 @@ const api = {
   },
 
   async 'POST /api/resign'(body) {
+    if (!game) return [409, { error: 'No game in progress.' }];
     const color = colorOf(body.token);
     if (!color) return [403, { error: 'You are spectating.' }];
     game = GC.resign(game, color);
@@ -124,15 +147,14 @@ const api = {
     return [200, { ok: true }];
   },
 
-  // Start a new game; players swap colours.
-  async 'POST /api/newgame'(body) {
+  // Same variant and options again; players swap colours.
+  async 'POST /api/rematch'(body) {
+    if (!game) return [409, { error: 'No game to rematch.' }];
     const color = colorOf(body.token);
     if (!color) return [403, { error: 'You are spectating.' }];
-    if (game.status === 'playing' && game.moveCount > 0) return [409, { error: 'Finish or resign the current game first.' }];
-    if (game.moveCount > 0 || game.status === 'over') {
-      const w = seats.w; seats.w = seats.b; seats.b = w;
-    }
-    game = GC.newGame();
+    if (game.status !== 'over') return [409, { error: 'Finish or resign the current game first.' }];
+    const w = seats.w; seats.w = seats.b; seats.b = w;
+    game = GC.newGame(game.variant, game.options);
     gameNo += 1;
     broadcast();
     return [200, { ok: true }];
@@ -196,7 +218,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Gravity Chess running on http://localhost:${server.address().port}`);
-  console.log('Open it in two browsers (or send the public URL to your friend).');
-  console.log('First visitor = White, second = Black, others spectate.');
+  console.log(`Chess Variants running on http://localhost:${server.address().port}`);
+  console.log('Pick a variant and press "play online", then send the /#/play link to your friend.');
 });

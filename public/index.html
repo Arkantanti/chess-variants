@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Gravity Chess</title>
+  <title>Chess Variants</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -11,12 +11,27 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>Gravity <span class="g">Chess</span></h1>
-    <span class="badge" id="mode-badge"></span>
+  <header class="topbar">
+    <nav class="crumbs">
+      <a class="brand" href="#/">Chess <em>Variants</em></a>
+      <span class="crumb" id="crumb" hidden></span>
+    </nav>
+    <div class="topbar-meta" id="topbar-meta"></div>
   </header>
 
-  <main class="layout">
+  <!-- ===================== HOME ===================== -->
+  <main class="screen home" id="home" hidden>
+    <div class="home-intro">
+      <h1>Pick a variant</h1>
+      <p class="lede">Chess with a twist. Choose a variant, tune it, then play on this device or online with a friend.</p>
+    </div>
+    <div id="lobby" class="lobby"></div>
+    <div class="section-label">variants</div>
+    <div id="variant-list" class="variant-list"></div>
+  </main>
+
+  <!-- ===================== GAME ===================== -->
+  <main class="screen game" id="game" hidden>
     <section class="board-col">
       <div class="player-bar" id="bar-top"></div>
       <div class="board-wrap">
@@ -27,51 +42,50 @@
     </section>
 
     <aside class="panel">
+      <div class="card status-card">
+        <div class="status" id="status">Loading…</div>
+        <div class="hint" id="hint"></div>
+      </div>
+
       <div class="card gravity-card" id="gravity-card">
         <div class="gravity-arrow" id="gravity-arrow">→</div>
-        <div>
-          <div class="label">Gravity</div>
+        <div class="gravity-body">
           <div class="gravity-text" id="gravity-text"></div>
-          <div class="muted" id="flip-text"></div>
+          <div class="meta" id="flip-text"></div>
         </div>
         <div class="flip-meter" id="flip-meter"></div>
       </div>
 
-      <div class="card status" id="status">Loading…</div>
-      <div class="card hint" id="hint"></div>
-
-      <div class="buttons">
-        <button id="btn-new">New game</button>
-        <button id="btn-resign">Resign</button>
-        <button id="btn-flip">Flip board</button>
-      </div>
-
       <div class="card moves">
-        <div class="label">Moves</div>
+        <div class="card-label">moves</div>
         <ol id="moves"></ol>
       </div>
 
-      <details class="card rules">
-        <summary>Rules</summary>
-        <ul>
-          <li>Normal chess moves, castling, en passant and promotion.</li>
-          <li><strong>Gravity:</strong> after every move, all pieces <em>except pawns</em> (both colours) slide sideways along their rank until they hit another piece or the edge. Pawns don’t fall and act as walls.</li>
-          <li>Gravity starts pulling <strong>toward the h-file</strong> (kingside — “right” from White’s seat). Every <strong>7 moves</strong> (one move = one player’s turn) it flips. The flipped gravity applies right after the 7th move.</li>
-          <li><strong>No check, no checkmate.</strong> You may leave your king attacked. You win by <strong>capturing the enemy king</strong>.</li>
-          <li>A king or rook that gravity has moved loses its castling right. You still can’t castle out of or through an attacked square.</li>
-          <li>If the side to move has no moves at all, the game is a draw.</li>
-        </ul>
-        <p class="muted">Tip: hover a highlighted square to preview where your piece will land after gravity.</p>
-      </details>
-
-      <div class="mode-switch" id="mode-switch"></div>
+      <div class="actions">
+        <button id="btn-new">New game</button>
+        <button id="btn-resign">Resign</button>
+        <button id="btn-flip" title="Flip board">Flip</button>
+        <button id="btn-rules">Rules</button>
+      </div>
     </aside>
   </main>
 
+  <!-- ===================== MODALS ===================== -->
   <div class="modal" id="promo-modal" hidden>
     <div class="modal-box">
-      <div class="label">Promote to</div>
+      <div class="card-label">promote to</div>
       <div id="promo-choices"></div>
+    </div>
+  </div>
+
+  <div class="modal" id="rules-modal" hidden>
+    <div class="modal-box rules-box">
+      <div class="modal-head">
+        <h2 id="rules-title">Rules</h2>
+        <button class="icon-btn" id="rules-close" aria-label="Close">✕</button>
+      </div>
+      <ul class="rules-list" id="rules-list"></ul>
+      <p class="meta">Tip: hover a highlighted square to preview where your piece lands after gravity.</p>
     </div>
   </div>
 

@@ -111,6 +111,20 @@ test('cannot castle through an attacked square', () => {
   assert.ok(!GC.movesFrom(s, 'e1').some((m) => m.castle));
 });
 
+test('flip interval is a variant option and is clamped', () => {
+  assert.equal(GC.newGame().flipEvery, 7);
+  assert.equal(GC.newGame('gravity-sideways-flip', { flipEvery: 3 }).flipEvery, 3);
+  assert.equal(GC.newGame('gravity-sideways-flip', { flipEvery: 0 }).flipEvery, 1);
+  assert.equal(GC.newGame('gravity-sideways-flip', { flipEvery: 500 }).flipEvery, 99);
+  assert.equal(GC.newGame('gravity-sideways-flip', { flipEvery: 'x' }).flipEvery, 7);
+  let s = play(GC.newGame('gravity-sideways-flip', { flipEvery: 2 }), 'a2-a3');
+  assert.equal(s.gravity, 1);
+  s = play(s, 'a7-a6');
+  assert.equal(s.gravity, -1, 'flips after move 2');
+  s = play(s, 'b2-b3', 'b7-b6');
+  assert.equal(s.gravity, 1, 'flips back after move 4');
+});
+
 test('rejects illegal and out-of-turn moves', () => {
   const s = GC.newGame();
   assert.equal(GC.applyMove(s, { from: 'e7', to: 'e5' }).ok, false);

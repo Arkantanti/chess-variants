@@ -1,4 +1,10 @@
-/* Gravity Chess — browser client (online via server.js, or local hot-seat). */
+/* Chess Variants — browser client.
+ *
+ * Routes (hash based, so reloads keep your screen):
+ *   #/        home: pick a variant + options, see/join the game on this server
+ *   #/play    the online game hosted by server.js
+ *   #/local   hot-seat game on this device (also works from file://)
+ */
 (() => {
   'use strict';
 
@@ -8,36 +14,304 @@
   const NAME = { w: 'White', b: 'Black' };
   const $ = (id) => document.getElementById(id);
 
-  const params = new URLSearchParams(location.search);
-  const LOCAL = params.has('local') || location.protocol === 'file:';
-  const LOCAL_KEY = 'gravity-chess-local-game';
+  const FILE = location.protocol === 'file:';
+  const LOCAL_KEY = 'chess-variants-local-game';
+  const OPTS_KEY = 'chess-variants-options';
+  const TOKEN_KEY = 'chess-variants-token';
 
-  const ui = { selected: null, moves: [], flipped: false, message: '' };
-  const net = { token: null, you: null, seats: null, gameNo: 0, connected: false, spectators: 0, loaded: false };
-  let game = GC.newGame();
+  const ui = { selected: null, moves: [], flipped: false, message: '', cards: new Map() };
+  const net = { token: null, you: null, seats: null, gameNo: 0, game: null, loaded: false, connected: false, unreachable: false, joinTried: false };
+  let local = null;
+  let route = 'home';
+  let game = null; // the game shown on the game screen (local or online)
 
   // ---------- storage helpers (never let storage errors break the game) ----------
-  const storage = (kind) => { try { return window[kind]; } catch (e) { return null; } };
-  const sget = (kind, k) => { try { return storage(kind).getItem(k); } catch (e) { return null; } };
-  const sset = (kind, k, v) => { try { storage(kind).setItem(k, v); } catch (e) { /* ignore */ } };
+  const sget = (kind, k) => { try { return window[kind].getItem(k); } catch (e) { return null; } };
+  const sset = (kind, k, v) => { try { window[kind].setItem(k, v); } catch (e) { /* ignore */ } };
 
-  // ---------- helpers ----------
-  const bottomColor = () => {
-    const base = !LOCAL && net.you === 'b' ? 'b' : 'w';
-    return ui.flipped ? GC.other(base) : base;
-  };
-  const screenPos = (name) => {
-    const [r, f] = GC.parse(name);
-    return bottomColor() === 'w' ? { x: f, y: 7 - r } : { x: 7 - f, y: r };
-  };
-  const canMove = () => game.status === 'playing' && (LOCAL ? true : net.loaded && net.you === game.turn);
+  // ---------- small helpers ----------
+  const isLocal = () => route === 'local';
   const glyph = (t) => GLYPH[t] + VS;
   const sqEl = (name) => document.querySelector(`.sq[data-sq="${name}"]`);
+  const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const shareLink = () => location.origin + location.pathname + '#/play';
+  const optionsSummary = (g) => `flips every ${plural(g.flipEvery, 'move')}`;
 
+  function bottomColor() {
+    const base = !isLocal() && net.you === 'b' ? 'b' : 'w';
+    return ui.flipped ? GC.other(base) : base;
+  }
+  function screenPos(name) {
+    const [r, f] = GC.parse(name);
+    return bottomColor() === 'w' ? { x: f, y: 7 - r } : { x: 7 - f, y: r };
+  }
+  const canMove = () => !!game && game.status === 'playing' && (isLocal() || (net.game && net.you === game.turn));
   function clearSelection() { ui.selected = null; ui.moves = []; }
 
-  // ---------- rendering ----------
-  function render(animate) {
+  // ======================================================================
+  // Routing
+  // ======================================================================
+  function parseRoute() {
+    const h = location.hash.replace(/^#\/?/, '');
+    if (h === 'play' && !FILE) return 'online';
+    if (h === 'local') return 'local';
+    return 'home';
+  }
+
+  function go(hash) {
+    if (location.hash === hash) onRoute();
+    else location.hash = hash;
+  }
+
+  function onRoute() {
+    route = parseRoute();
+    clearSelection();
+    ui.message = '';
+    ui.flipped = false;
+    if (route === 'local') {
+      local = local || loadLocal();
+      if (!local) { go('#/'); return; }
+    }
+    if (route === 'online') { net.joinTried = false; maybeJoin(); }
+    closeModals();
+    renderAll(false);
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', onRoute);
+
+  // ======================================================================
+  // Rendering — shared
+  // ======================================================================
+  function renderAll(animate) {
+    $('home').hidden = route !== 'home';
+    $('game').hidden = route === 'home';
+    renderTopbar();
+    if (route === 'home') renderHome();
+    else renderGame(animate);
+  }
+
+  function renderTopbar() {
+    const crumb = $('crumb');
+    const meta = $('topbar-meta');
+    meta.innerHTML = '';
+    const chip = (text, cls) => {
+      const c = document.createElement('span');
+      c.className = 'chip' + (cls ? ' ' + cls : '');
+      c.textContent = text;
+      meta.appendChild(c);
+    };
+    if (route === 'home') {
+      crumb.hidden = true;
+      if (FILE) chip('offline file');
+      else if (net.unreachable) chip('server offline');
+      else chip(net.connected ? 'server connected' : 'connecting…');
+      return;
+    }
+    const g = isLocal() ? local : net.game;
+    const v = g && GC.getVariant(g.variant);
+    crumb.hidden = !v;
+    if (v) crumb.textContent = v.name;
+    chip(isLocal() ? 'hot-seat' : 'online');
+    if (g) chip(optionsSummary(g), 'opt');
+  }
+
+  // ======================================================================
+  // Home screen
+  // ======================================================================
+  function renderHome() {
+    if (!ui.cards.size) buildVariantCards();
+    renderLobby();
+    const locked = serverGameLocked();
+    for (const [, card] of ui.cards) {
+      const btn = card.querySelector('[data-act="online"]');
+      const note = card.querySelector('.vc-note');
+      if (note.dataset.sticky) continue;
+      if (FILE) { btn.disabled = true; note.textContent = 'online play needs the server: run npm start and open localhost:3000'; }
+      else if (net.unreachable) { btn.disabled = true; note.textContent = 'can’t reach the game server'; }
+      else if (locked) { btn.disabled = true; note.textContent = 'a game is already being played on this server: join or watch it above'; }
+      else { btn.disabled = false; note.textContent = ''; }
+      note.classList.remove('error');
+    }
+  }
+
+  function serverGameLocked() {
+    const g = net.game;
+    if (!g || g.status !== 'playing' || g.moveCount === 0 || !net.seats) return false;
+    if (net.you) return true; // you're in it — resume instead
+    return net.seats.w.online || net.seats.b.online;
+  }
+
+  function renderLobby() {
+    const lobby = $('lobby');
+    lobby.innerHTML = '';
+
+    const g = net.game;
+    if (!FILE && net.loaded && g) {
+      const v = GC.getVariant(g.variant);
+      const card = document.createElement('article');
+      card.className = 'card lobby-card' + (g.status === 'playing' ? ' live' : '');
+      const seatText = (c) => {
+        const s = net.seats[c];
+        const who = net.you === c ? 'you' : !s.taken ? 'open' : s.online ? 'online' : 'offline';
+        return `${NAME[c].toLowerCase()}: ${who}`;
+      };
+      const state = g.status === 'over'
+        ? (g.winner ? `${NAME[g.winner].toLowerCase()} won` : 'draw')
+        : g.moveCount ? `move ${g.moveCount}` : 'not started';
+      card.innerHTML = `
+        <div class="lobby-info">
+          <div class="card-label">on this server</div>
+          <h3>${escapeHtml(v ? v.name : g.variant)}</h3>
+          <div class="meta">${escapeHtml([optionsSummary(g), state, seatText('w'), seatText('b')].join(' · '))}</div>
+        </div>
+        <div class="lobby-actions"></div>`;
+      const actions = card.querySelector('.lobby-actions');
+      const btn = (label, primary) => {
+        const b = document.createElement('button');
+        b.textContent = label;
+        if (primary) b.className = 'primary';
+        b.onclick = () => go('#/play');
+        actions.appendChild(b);
+      };
+      const openSeat = ['w', 'b'].find((c) => !net.seats[c].taken);
+      if (net.you) btn(g.status === 'playing' ? 'resume' : 'view', true);
+      else if (g.status === 'playing' && openSeat) btn(`join as ${NAME[openSeat].toLowerCase()}`, true);
+      else btn(g.status === 'playing' ? 'watch' : 'view result');
+      lobby.appendChild(card);
+    }
+
+    const saved = local || loadLocal();
+    if (saved && saved.status === 'playing' && saved.moveCount > 0) {
+      const v = GC.getVariant(saved.variant);
+      const card = document.createElement('article');
+      card.className = 'card lobby-card';
+      card.innerHTML = `
+        <div class="lobby-info">
+          <div class="card-label">on this device</div>
+          <h3>${escapeHtml(v ? v.name : 'Hot-seat game')}</h3>
+          <div class="meta">${escapeHtml(`${optionsSummary(saved)} · move ${saved.moveCount} · ${NAME[saved.turn].toLowerCase()} to move`)}</div>
+        </div>
+        <div class="lobby-actions"><button>continue</button></div>`;
+      card.querySelector('button').onclick = () => { local = saved; go('#/local'); };
+      lobby.appendChild(card);
+    }
+  }
+
+  // Little illustration: one rank after gravity has pulled pieces to the h-file.
+  const ART = [null, null, 'wP', null, 'bN', 'wB', 'bQ', 'wK'];
+
+  function buildVariantCards() {
+    const list = $('variant-list');
+    list.innerHTML = '';
+    for (const v of GC.VARIANTS) {
+      const opts = loadOpts(v.id);
+      const card = document.createElement('article');
+      card.className = 'card variant-card';
+      const art = ART.map((p) => `<span>${p ? `<span class="piece ${p[0]}">${glyph(p[1])}</span>` : ''}</span>`).join('');
+      const fields = v.options.map((o) => `
+        <div class="field">
+          <label class="field-label" for="opt-${v.id}-${o.key}">${escapeHtml(o.label)}</label>
+          <span class="stepper">
+            <button type="button" data-step="-1" aria-label="Decrease">−</button>
+            <input id="opt-${v.id}-${o.key}" data-key="${o.key}" type="number" inputmode="numeric" min="${o.min}" max="${o.max}" value="${opts[o.key]}">
+            <button type="button" data-step="1" aria-label="Increase">+</button>
+          </span>
+          <span class="unit">${escapeHtml(o.unit)}</span>
+        </div>`).join('');
+      card.innerHTML = `
+        <div class="vc-head">
+          <h2>${escapeHtml(v.name)}</h2>
+          <div class="chips">${v.tags.map((t) => `<span class="chip tag">${escapeHtml(t)}</span>`).join(' ')}</div>
+        </div>
+        <div class="vc-art" aria-hidden="true"><div class="vc-rank">${art}</div><span class="vc-arrow">→</span></div>
+        <p class="vc-blurb">${escapeHtml(v.blurb)}</p>
+        <details class="vc-rules"><summary>rules</summary><ul class="rules-list"></ul></details>
+        <div class="vc-options">${fields}</div>
+        <div class="vc-actions">
+          <button class="primary" data-act="online">play online</button>
+          <button data-act="local">play on this device</button>
+        </div>
+        <p class="vc-note meta"></p>`;
+
+      const readOpts = () => {
+        const raw = {};
+        card.querySelectorAll('input[data-key]').forEach((i) => { raw[i.dataset.key] = i.value; });
+        return GC.normalizeOptions(v.id, raw);
+      };
+      const refreshRules = () => {
+        card.querySelector('.rules-list').innerHTML = v.rules(readOpts()).map((r) => `<li>${r}</li>`).join('');
+      };
+      const commit = () => {
+        const o = readOpts();
+        card.querySelectorAll('input[data-key]').forEach((i) => { i.value = o[i.dataset.key]; });
+        saveOpts(v.id, o);
+        refreshRules();
+        return o;
+      };
+
+      card.querySelectorAll('.stepper').forEach((st) => {
+        const input = st.querySelector('input');
+        st.querySelectorAll('[data-step]').forEach((b) => {
+          b.onclick = () => { input.value = (Number(input.value) || 0) + Number(b.dataset.step); commit(); };
+        });
+        input.addEventListener('input', refreshRules);
+        input.addEventListener('change', commit);
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') commit(); });
+      });
+
+      card.querySelector('[data-act="local"]').onclick = () => {
+        const o = commit();
+        const saved = local || loadLocal();
+        if (saved && saved.status === 'playing' && saved.moveCount > 0
+          && !confirm('Start a new hot-seat game? Your unfinished one on this device will be replaced.')) return;
+        local = GC.newGame(v.id, o);
+        saveLocal();
+        go('#/local');
+      };
+
+      card.querySelector('[data-act="online"]').onclick = async (e) => {
+        const o = commit();
+        const btn = e.currentTarget;
+        const note = card.querySelector('.vc-note');
+        btn.disabled = true;
+        try {
+          await post('api/create', { token: net.token, variant: v.id, options: o });
+          go('#/play');
+        } catch (err) {
+          note.textContent = err.message.toLowerCase();
+          note.classList.add('error');
+          note.dataset.sticky = '1';
+          setTimeout(() => { delete note.dataset.sticky; if (route === 'home') renderHome(); }, 4000);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+
+      refreshRules();
+      ui.cards.set(v.id, card);
+      list.appendChild(card);
+    }
+  }
+
+  function loadOpts(id) {
+    try {
+      const all = JSON.parse(sget('localStorage', OPTS_KEY)) || {};
+      return GC.normalizeOptions(id, all[id]);
+    } catch (e) { return GC.normalizeOptions(id, {}); }
+  }
+  function saveOpts(id, o) {
+    let all = {};
+    try { all = JSON.parse(sget('localStorage', OPTS_KEY)) || {}; } catch (e) { /* ignore */ }
+    all[id] = o;
+    sset('localStorage', OPTS_KEY, JSON.stringify(all));
+  }
+
+  // ======================================================================
+  // Game screen
+  // ======================================================================
+  function renderGame(animate) {
+    game = isLocal() ? local : (net.game || GC.newGame());
     renderBoard();
     renderGravity(animate);
     renderBars();
@@ -98,21 +372,30 @@
     const screenRight = towardH === (bottomColor() === 'w');
     $('gravity-arrow').textContent = screenRight ? '→' : '←';
     $('gravity-edge').className = 'gravity-edge ' + (screenRight ? 'right' : 'left');
-    $('gravity-text').textContent = towardH ? 'Pulling toward the h-file (kingside)' : 'Pulling toward the a-file (queenside)';
+    $('gravity-text').textContent = towardH ? 'Pulling toward the h-file' : 'Pulling toward the a-file';
 
     const every = game.flipEvery;
     const done = game.moveCount % every;
     const left = every - done;
     $('flip-text').textContent = game.status !== 'playing'
-      ? `Flips every ${every} moves`
-      : left === 1 ? 'Flips right after the next move!' : `Flips after ${left} more moves`;
+      ? `${towardH ? 'kingside' : 'queenside'} · ${optionsSummary(game)}`
+      : `${towardH ? 'kingside' : 'queenside'} · ` + (left === 1 ? 'flips after the next move!' : `flips after ${left} more moves`);
 
     const meter = $('flip-meter');
     meter.innerHTML = '';
-    for (let i = 0; i < every; i++) {
-      const pip = document.createElement('div');
-      pip.className = 'pip' + (i < done ? ' on' : i === done && game.status === 'playing' ? ' next' : '');
-      meter.appendChild(pip);
+    if (every <= 14) {
+      meter.className = 'flip-meter';
+      for (let i = 0; i < every; i++) {
+        const pip = document.createElement('div');
+        pip.className = 'pip' + (i < done ? ' on' : i === done && game.status === 'playing' ? ' next' : '');
+        meter.appendChild(pip);
+      }
+    } else {
+      meter.className = 'flip-meter bar';
+      const fill = document.createElement('div');
+      fill.className = 'fill';
+      fill.style.width = `${(done / every) * 100}%`;
+      meter.appendChild(fill);
     }
 
     if (animate && game.lastMove && game.lastMove.flipped) {
@@ -140,8 +423,8 @@
     el.append(dot, name);
 
     const tag = document.createElement('span');
-    tag.className = 'tag';
-    if (!LOCAL && net.seats) {
+    tag.className = 'meta';
+    if (!isLocal() && net.seats && net.game) {
       const seat = net.seats[color];
       if (net.you === color) tag.textContent = 'you';
       else if (!seat.taken) tag.textContent = 'waiting for player…';
@@ -150,7 +433,6 @@
     }
     el.appendChild(tag);
 
-    // pieces this colour has captured
     const caps = document.createElement('span');
     caps.className = 'captured';
     const order = 'QRBNP';
@@ -163,26 +445,27 @@
 
   function renderStatus() {
     const el = $('status');
-    el.className = 'card status';
+    el.className = 'status';
     let text;
-    if (!LOCAL && !net.loaded) text = 'Connecting to server…';
+    if (!isLocal() && !net.loaded) text = net.unreachable ? 'Can’t reach the server' : 'Connecting…';
+    else if (!isLocal() && !net.game) text = 'No game on this server yet';
     else if (game.status === 'over') {
-      const why = game.reason === 'king captured' ? 'king captured!' : game.reason === 'resignation' ? 'by resignation' : game.reason;
-      if (!game.winner) text = `Draw — ${why}`;
-      else if (!LOCAL && net.you) {
+      const why = game.reason === 'king captured' ? 'king captured' : game.reason === 'resignation' ? 'by resignation' : game.reason;
+      if (!game.winner) text = `Draw: ${why}`;
+      else if (!isLocal() && net.you) {
         const won = net.you === game.winner;
-        text = won ? `You win — ${why}` : `You lose — ${why}`;
+        text = won ? `You win: ${why}` : `You lose: ${why}`;
         el.classList.add(won ? 'win' : 'lose');
       } else {
-        text = `${NAME[game.winner]} wins — ${why}`;
+        text = `${NAME[game.winner]} wins: ${why}`;
         el.classList.add('win');
       }
-    } else if (LOCAL) text = `${NAME[game.turn]} to move`;
-    else if (!net.you) text = `Spectating — ${NAME[game.turn]} to move`;
-    else if (!net.seats[GC.other(net.you)].taken) text = `You are ${NAME[net.you]}. Waiting for your opponent…`;
-    else if (net.you === game.turn) text = `Your move (${NAME[net.you]})`;
-    else text = `Opponent’s move (${NAME[game.turn]})`;
-    if (!LOCAL && net.loaded && !net.connected) text += ' · reconnecting…';
+    } else if (isLocal()) text = `${NAME[game.turn]} to move`;
+    else if (!net.you) text = `Watching · ${NAME[game.turn]} to move`;
+    else if (!net.seats[GC.other(net.you)].taken) text = 'Waiting for your opponent';
+    else if (net.you === game.turn) text = `Your move · ${NAME[net.you]}`;
+    else text = `Opponent’s move · ${NAME[game.turn]}`;
+    if (!isLocal() && net.loaded && !net.connected) text += ' · reconnecting…';
     el.textContent = text;
     setHint();
   }
@@ -191,20 +474,26 @@
     const el = $('hint');
     if (html) { el.innerHTML = html; return; }
     if (ui.message) { el.innerHTML = `<span class="error">${escapeHtml(ui.message)}</span>`; return; }
-    if (!LOCAL && net.you && net.seats && !net.seats[GC.other(net.you)].taken) {
-      el.innerHTML = `Send your friend this page’s address: <strong>${escapeHtml(location.origin + location.pathname)}</strong>`;
+    if (!isLocal()) {
+      if (!net.loaded) { el.textContent = net.unreachable ? 'Start it with npm start, or play on this device from the home screen.' : ''; return; }
+      if (!net.game) { el.innerHTML = '<a href="#/">Pick a variant</a> to start one.'; return; }
+      if (net.you && !net.seats[GC.other(net.you)].taken) {
+        el.innerHTML = `Send your friend this link: <strong>${escapeHtml(shareLink())}</strong>
+          <div class="inline-actions"><button data-copy>copy link</button></div>`;
+        return;
+      }
+    }
+    if (game.status === 'over') {
+      el.innerHTML = isLocal() || net.you ? `Press <strong>${isLocal() ? 'restart' : 'rematch'}</strong> to play again.` : '';
       return;
     }
-    if (game.status === 'over') { el.innerHTML = LOCAL || net.you ? 'Press <strong>New game</strong> to play again.' : ''; return; }
     if (canMove()) {
-      el.innerHTML = ui.selected
+      el.textContent = ui.selected
         ? 'Hover a highlighted square to preview where gravity drops your piece.'
         : 'Click a piece, then a highlighted square.';
       return;
     }
-    el.textContent = !LOCAL && !net.loaded ? ''
-      : !LOCAL && !net.you ? 'You’re watching this game.'
-      : `Waiting for ${NAME[game.turn]} to move…`;
+    el.textContent = !net.you ? 'You’re watching this game.' : `Waiting for ${NAME[game.turn]} to move…`;
   }
 
   function renderMoves() {
@@ -213,7 +502,7 @@
     if (!game.history.length) {
       const li = document.createElement('li');
       li.className = 'empty';
-      li.textContent = 'No moves yet. Gravity flips after move ' + game.flipEvery + '.';
+      li.textContent = `no moves yet · gravity flips after move ${game.flipEvery}`;
       ol.appendChild(li);
       return;
     }
@@ -231,18 +520,15 @@
   }
 
   function renderButtons() {
-    const seated = LOCAL || !!net.you;
+    const hasGame = isLocal() || !!net.game;
+    const seated = isLocal() || !!net.you;
     const playing = game.status === 'playing';
-    $('btn-resign').disabled = !seated || !playing || (!LOCAL && !net.loaded);
-    $('btn-resign').textContent = LOCAL && playing ? `Resign (${NAME[game.turn]})` : 'Resign';
+    $('btn-resign').disabled = !hasGame || !seated || !playing;
     const btnNew = $('btn-new');
-    btnNew.disabled = !seated || (!LOCAL && playing && game.moveCount > 0);
-    btnNew.textContent = !LOCAL && game.status === 'over' ? 'Rematch (swap colours)' : 'New game';
-    btnNew.classList.toggle('primary', game.status === 'over' && seated);
-  }
-
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    btnNew.textContent = isLocal() ? 'Restart' : 'Rematch';
+    btnNew.disabled = !hasGame || !seated || (!isLocal() && playing);
+    btnNew.classList.toggle('primary', hasGame && seated && !playing);
+    $('btn-rules').disabled = !hasGame;
   }
 
   // ---------- animation ----------
@@ -303,11 +589,11 @@
       if (toEl) toEl.classList.add('fall-dest');
     }
     const parts = [];
-    if (rec.captured === 'K') parts.push('<strong>Captures the king — this wins!</strong>');
+    if (rec.captured === 'K') parts.push('<strong>Captures the king: this wins!</strong>');
     else if (land !== to) parts.push(`Lands on <strong>${land}</strong> after gravity.`);
     else parts.push(`Stays on <strong>${land}</strong>.`);
     const others = rec.gravity.filter((g) => g.from !== rec.to).length;
-    if (others) parts.push(`${others} other piece${others > 1 ? 's' : ''} will slide.`);
+    if (others) parts.push(`${plural(others, 'other piece')} will slide.`);
     if (rec.flipped) parts.push('<strong>Gravity flips on this move!</strong>');
     setHint(parts.join(' '));
   }
@@ -328,7 +614,7 @@
       ui.selected = name;
       ui.moves = GC.movesFrom(game, name);
     } else clearSelection();
-    render(false);
+    renderGame(false);
   }
 
   function askPromotion(color, done) {
@@ -343,25 +629,40 @@
       box.appendChild(b);
     }
     modal.hidden = false;
-    modal.onclick = (e) => { if (e.target === modal) { modal.hidden = true; clearSelection(); render(false); } };
+  }
+
+  function openRules() {
+    const g = isLocal() ? local : net.game;
+    const v = g && GC.getVariant(g.variant);
+    if (!v) return;
+    $('rules-title').textContent = v.name;
+    $('rules-list').innerHTML = v.rules(g.options || { flipEvery: g.flipEvery }).map((r) => `<li>${r}</li>`).join('');
+    $('rules-modal').hidden = false;
+  }
+
+  function closeModals() {
+    const promoOpen = !$('promo-modal').hidden;
+    $('promo-modal').hidden = true;
+    $('rules-modal').hidden = true;
+    if (promoOpen) { clearSelection(); if (route !== 'home') renderGame(false); }
   }
 
   async function playMove(from, to, promo) {
     clearSelection();
-    if (LOCAL) {
-      const res = GC.applyMove(game, { from, to, promo });
-      if (!res.ok) { ui.message = res.error; render(false); return; }
-      game = res.state;
+    if (isLocal()) {
+      const res = GC.applyMove(local, { from, to, promo });
+      if (!res.ok) { ui.message = res.error; renderGame(false); return; }
+      local = res.state;
       saveLocal();
-      render(true);
+      renderGame(true);
       return;
     }
-    render(false);
+    renderGame(false);
     try {
       await post('api/move', { token: net.token, from, to, promo });
     } catch (e) {
       ui.message = e.message;
-      render(false);
+      renderGame(false);
     }
   }
 
@@ -375,42 +676,59 @@
   });
   $('board').addEventListener('mouseleave', () => { clearPreview(); setHint(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { $('promo-modal').hidden = true; clearSelection(); render(false); }
+    if (e.key !== 'Escape') return;
+    closeModals();
+    if (route !== 'home' && ui.selected) { clearSelection(); renderGame(false); }
+  });
+  document.querySelectorAll('.modal').forEach((m) => m.addEventListener('click', (e) => { if (e.target === m) closeModals(); }));
+  $('rules-close').onclick = closeModals;
+
+  $('hint').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-copy]');
+    if (!b) return;
+    const done = () => { b.textContent = 'copied'; setTimeout(() => { b.textContent = 'copy link'; }, 1600); };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(shareLink()).then(done, () => prompt('Copy this link:', shareLink()));
+    else prompt('Copy this link:', shareLink());
   });
 
-  $('btn-flip').onclick = () => { ui.flipped = !ui.flipped; render(false); };
+  $('btn-flip').onclick = () => { ui.flipped = !ui.flipped; renderGame(false); };
+  $('btn-rules').onclick = openRules;
 
   $('btn-resign').onclick = async () => {
-    const who = LOCAL ? game.turn : net.you;
+    const who = isLocal() ? game.turn : net.you;
     if (!confirm(`Resign as ${NAME[who]}?`)) return;
-    if (LOCAL) { game = GC.resign(game, who); saveLocal(); clearSelection(); render(false); return; }
-    try { await post('api/resign', { token: net.token }); } catch (e) { ui.message = e.message; render(false); }
+    if (isLocal()) { local = GC.resign(local, who); saveLocal(); clearSelection(); renderGame(false); return; }
+    try { await post('api/resign', { token: net.token }); } catch (e) { ui.message = e.message; renderGame(false); }
   };
 
   $('btn-new').onclick = async () => {
-    if (LOCAL) {
-      if (game.status === 'playing' && game.moveCount > 0 && !confirm('Abandon this game and start a new one?')) return;
-      game = GC.newGame();
+    if (isLocal()) {
+      if (local.status === 'playing' && local.moveCount > 0 && !confirm('Restart this game from the beginning?')) return;
+      local = GC.newGame(local.variant, local.options);
       saveLocal();
       clearSelection();
       ui.message = '';
-      render(false);
+      renderGame(false);
       return;
     }
-    try { await post('api/newgame', { token: net.token }); } catch (e) { ui.message = e.message; render(false); }
+    try { await post('api/rematch', { token: net.token }); } catch (e) { ui.message = e.message; renderGame(false); }
   };
 
-  // ---------- local (hot-seat) mode ----------
-  function saveLocal() { sset('localStorage', LOCAL_KEY, JSON.stringify(game)); }
+  // ======================================================================
+  // Local (hot-seat) persistence
+  // ======================================================================
+  function saveLocal() { sset('localStorage', LOCAL_KEY, JSON.stringify(local)); }
   function loadLocal() {
     try {
       const g = JSON.parse(sget('localStorage', LOCAL_KEY));
-      if (g && Array.isArray(g.board) && g.board.length === 8 && g.turn) return g;
+      if (g && Array.isArray(g.board) && g.board.length === 8 && g.turn && GC.getVariant(g.variant)) return g;
     } catch (e) { /* ignore */ }
     return null;
   }
 
-  // ---------- online mode ----------
+  // ======================================================================
+  // Online
+  // ======================================================================
   async function post(path, body) {
     const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await r.json().catch(() => ({}));
@@ -424,65 +742,55 @@
     return Array.from(a, (x) => x.toString(16).padStart(2, '0')).join('');
   }
 
-  function onSnapshot(msg) {
-    const sameGame = net.loaded && msg.gameNo === net.gameNo;
-    const isNextMove = sameGame && msg.game.history.length === game.history.length + 1;
-    const changed = !sameGame || msg.game.history.length !== game.history.length || msg.game.status !== game.status;
-    const youChanged = msg.you !== net.you;
-    net.you = msg.you;
-    net.seats = msg.seats;
-    net.gameNo = msg.gameNo;
-    net.spectators = msg.spectators;
-    net.loaded = true;
-    game = msg.game;
-    if (changed || youChanged) { clearSelection(); ui.message = ''; }
-    if (changed || youChanged || !ui.selected) render(isNextMove);
-    else { renderBars(); renderStatus(); renderButtons(); }
+  async function maybeJoin() {
+    if (route !== 'online' || !net.loaded || net.joinTried || !net.game || net.you) return;
+    net.joinTried = true;
+    try { await post('api/join', { token: net.token }); }
+    catch (e) { ui.message = e.message; if (route === 'online') renderGame(false); }
   }
 
-  async function startOnline() {
-    net.token = sget('sessionStorage', 'gravity-chess-token');
+  function onSnapshot(msg) {
+    const prev = net.game;
+    const sameGame = net.loaded && msg.gameNo === net.gameNo;
+    const isNextMove = !!(sameGame && prev && msg.game && msg.game.history.length === prev.history.length + 1);
+    const changed = !sameGame || !prev || !msg.game
+      || msg.game.history.length !== prev.history.length || msg.game.status !== prev.status;
+    const youChanged = msg.you !== net.you;
+    Object.assign(net, { you: msg.you, seats: msg.seats, gameNo: msg.gameNo, game: msg.game, loaded: true, unreachable: false });
+
+    if (route === 'online') {
+      if (changed || youChanged) { clearSelection(); ui.message = ''; }
+      if (changed || youChanged || !ui.selected) renderAll(isNextMove);
+      else { renderTopbar(); renderBars(); renderStatus(); renderButtons(); }
+      maybeJoin();
+    } else if (route === 'home') {
+      renderTopbar();
+      renderHome();
+    }
+  }
+
+  function startOnline() {
+    net.token = sget('sessionStorage', TOKEN_KEY);
     if (!net.token) {
       net.token = randomToken();
-      sset('sessionStorage', 'gravity-chess-token', net.token);
-    }
-    try {
-      await post('api/join', { token: net.token });
-    } catch (e) {
-      $('status').textContent = 'Could not reach the game server.';
-      setHint('Start it with <strong>npm start</strong>, or <a href="?local">play hot-seat on this device</a>.');
-      return;
+      sset('sessionStorage', TOKEN_KEY, net.token);
     }
     const es = new EventSource('api/events?token=' + encodeURIComponent(net.token));
     es.onopen = () => {
       net.connected = true;
-      post('api/join', { token: net.token }).catch(() => {}); // re-claim seat after reconnects
-      if (net.loaded) renderStatus();
+      net.unreachable = false;
+      if (net.you) post('api/join', { token: net.token }).catch(() => {}); // re-claim seat after reconnects
+      renderTopbar();
     };
     es.onmessage = (e) => onSnapshot(JSON.parse(e.data));
-    es.onerror = () => { net.connected = false; if (net.loaded) renderStatus(); };
+    es.onerror = () => {
+      net.connected = false;
+      if (!net.loaded) net.unreachable = true;
+      renderAll(false);
+    };
   }
 
   // ---------- boot ----------
-  function modeSwitch() {
-    const el = $('mode-switch');
-    if (LOCAL) {
-      $('mode-badge').textContent = 'Hot-seat · one device';
-      el.innerHTML = location.protocol === 'file:'
-        ? 'Opened as a file — hot-seat only. Run <strong>npm start</strong> to play online.'
-        : '<a href="./">Play online against a friend instead</a>';
-    } else {
-      $('mode-badge').textContent = 'Online';
-      el.innerHTML = '<a href="?local">Play hot-seat on one device instead</a>';
-    }
-  }
-
-  modeSwitch();
-  if (LOCAL) {
-    game = loadLocal() || GC.newGame();
-    render(false);
-  } else {
-    render(false);
-    startOnline();
-  }
+  if (!FILE) startOnline();
+  onRoute();
 })();

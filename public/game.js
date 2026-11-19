@@ -39,7 +39,52 @@
   const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 
-  function newGame(flipEvery) {
+  /*
+   * Variant registry. The home screen lists these; `options` become inputs.
+   * Every variant currently runs on the gravity engine below; a future variant
+   * can branch on state.variant inside applyMove / pieceMoves.
+   */
+  const VARIANTS = [
+    {
+      id: 'gravity-sideways-flip',
+      name: 'Gravity sideways flip',
+      tags: ['gravity'],
+      blurb: 'After every move, pieces slide sideways along their rank. The pull flips every few moves. Capture the king to win.',
+      options: [
+        { key: 'flipEvery', label: 'Gravity flips every', unit: 'moves', min: 1, max: 99, default: FLIP_EVERY },
+      ],
+      rules: (o) => [
+        'Normal chess moves, castling, en passant and promotion.',
+        '<strong>Gravity:</strong> after every move, all pieces <em>except pawns</em> (both colours) slide sideways along their rank until they hit another piece or the edge. Pawns don’t fall and act as walls.',
+        'Gravity starts pulling <strong>toward the h-file</strong> (kingside, “right” from White’s seat).',
+        `Every <strong>${o.flipEvery} move${o.flipEvery === 1 ? '' : 's'}</strong> (one move = one player’s turn) it flips. The new direction applies right after that move.`,
+        '<strong>No check, no checkmate.</strong> You may leave your king attacked. You win by <strong>capturing the enemy king</strong>.',
+        'A king or rook that gravity has moved loses its castling right. You still can’t castle out of or through an attacked square.',
+        'If the side to move has no moves at all, the game is a draw.',
+      ],
+    },
+  ];
+  const DEFAULT_VARIANT = VARIANTS[0].id;
+
+  function getVariant(id) {
+    return VARIANTS.find((v) => v.id === id) || null;
+  }
+
+  /** Clamp/complete user-supplied options against the variant's option spec. */
+  function normalizeOptions(variantId, raw) {
+    const v = getVariant(variantId) || getVariant(DEFAULT_VARIANT);
+    const out = {};
+    for (const spec of v.options) {
+      let n = Math.round(Number(raw && raw[spec.key]));
+      if (!Number.isFinite(n)) n = spec.default;
+      out[spec.key] = Math.min(spec.max, Math.max(spec.min, n));
+    }
+    return out;
+  }
+
+  function newGame(variantId, rawOptions) {
+    const variant = getVariant(variantId) ? variantId : DEFAULT_VARIANT;
+    const options = normalizeOptions(variant, rawOptions);
     const back = ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R'];
     const board = Array.from({ length: 8 }, () => Array(8).fill(null));
     for (let f = 0; f < 8; f++) {
@@ -49,11 +94,13 @@
       board[7][f] = { t: back[f], c: 'b', m: false };
     }
     return {
+      variant,
+      options,
       board,              // board[rank][file], rank 0 = rank "1", file 0 = "a"
       turn: 'w',
       moveCount: 0,       // number of single-player moves made so far
       gravity: 1,         // +1 = toward h-file (kingside), -1 = toward a-file
-      flipEvery: flipEvery || FLIP_EVERY,
+      flipEvery: options.flipEvery,
       enPassant: null,    // square a pawn may capture onto en passant, e.g. "e3"
       status: 'playing',  // 'playing' | 'over'
       winner: null,       // 'w' | 'b' | null (draw)
@@ -337,7 +384,7 @@
   }
 
   return {
-    FLIP_EVERY, FILES, sq, parse, other,
-    newGame, legalMoves, movesFrom, applyMove, applyGravity, isAttacked, resign, landingSquare,
+    FLIP_EVERY, FILES, VARIANTS, DEFAULT_VARIANT, sq, parse, other,
+    getVariant, normalizeOptions, newGame, legalMoves, movesFrom, applyMove, applyGravity, isAttacked, resign, landingSquare,
   };
 });

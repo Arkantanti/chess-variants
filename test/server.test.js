@@ -27,7 +27,10 @@ test('two players join, move, and a spectator cannot move', async () => {
       return { status: r.status, data: await r.json() };
     };
     const white = 'whitetoken123', black = 'blacktoken456', spec = 'spectator789';
-    assert.equal((await post('/api/join', { token: white })).data.color, 'w');
+    assert.equal((await post('/api/join', { token: black })).status, 409, 'no game yet');
+    assert.equal((await post('/api/create', { token: white, variant: 'nope' })).status, 400);
+    const created = await post('/api/create', { token: white, variant: 'gravity-sideways-flip', options: { flipEvery: 3 } });
+    assert.equal(created.data.color, 'w');
     assert.equal((await post('/api/join', { token: black })).data.color, 'b');
     assert.equal((await post('/api/join', { token: spec })).data.color, null);
 
@@ -39,6 +42,17 @@ test('two players join, move, and a spectator cannot move', async () => {
     const state = await (await fetch(`${base}/api/state?token=${white}`)).json();
     assert.equal(state.you, 'w');
     assert.equal(state.game.moveCount, 2);
+    assert.equal(state.game.flipEvery, 3);
+
+    // a started game with players around can't be replaced; rematch needs a finished game
+    assert.equal((await post('/api/create', { token: spec, variant: 'gravity-sideways-flip' })).status, 409);
+    assert.equal((await post('/api/rematch', { token: white })).status, 409);
+    assert.equal((await post('/api/resign', { token: black })).status, 200);
+    assert.equal((await post('/api/rematch', { token: white })).status, 200);
+    const after = await (await fetch(`${base}/api/state?token=${white}`)).json();
+    assert.equal(after.you, 'b', 'colours swap on rematch');
+    assert.equal(after.game.flipEvery, 3, 'rematch keeps options');
+    assert.equal(after.game.moveCount, 0);
 
     const page = await fetch(base + '/');
     assert.equal(page.status, 200);

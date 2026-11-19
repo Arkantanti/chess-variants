@@ -1,11 +1,15 @@
-# Gravity Chess ♞↯
+# Chess Variants ♞↯
 
-Chess where the board has **sideways gravity** — and it flips every 7 moves.
+Chess with a twist. Pick a variant on the home screen, tune its options, and play on one device or online with a friend.
+
+## Variants
+
+### Gravity sideways flip · `gravity`
 
 - Normal chess moves, castling, en passant and promotion.
 - **After every move, gravity is applied:** every piece **except pawns** (both colours) slides along its rank until it hits another piece or the board edge. Pawns don't fall and act as walls.
 - Gravity **starts pulling toward the h-file** (kingside — "to the right" from White's seat, toward the king).
-- **Every 7 moves it flips** (one move = one player's turn). The flipped gravity is applied right after the 7th, 14th, 21st… move.
+- **Every N moves it flips** (one move = one player's turn; **N is chosen on the home screen, default 7**, range 1–99). The flipped gravity is applied right after move N, 2N, 3N…
 - **No check, no checkmate.** You may leave your king attacked. You **win by capturing the enemy king**.
 - A king or rook that gravity has moved loses its castling right. You still can't castle out of or through an attacked square.
 - If the side to move has no moves at all, it's a draw.
@@ -21,7 +25,9 @@ The UI previews where your piece will land (hover a highlighted square), shows t
 Either:
 
 - Open `public/index.html` directly in a browser (double-click it), **or**
-- Run the server and open <http://localhost:3000/?local>
+- Run the server and open <http://localhost:3000>
+
+Then pick a variant and press **play on this device**. An unfinished hot-seat game is offered under *on this device* when you come back.
 
 ## Play online with a friend
 
@@ -29,7 +35,13 @@ Either:
 npm start            # same as: node server.js   (default port 3000, override with PORT=xxxx)
 ```
 
-The server holds **one game**. The **first browser** to open the page is **White**, the **second is Black**, anyone after that spectates. When a game ends, **Rematch** starts a new game with colours swapped. Restarting the server resets everything.
+The server holds **one game at a time**:
+
+1. The host opens the site, picks a variant + options and presses **play online**. The host plays **White**.
+2. The game screen shows a link (`…/#/play`) with a **copy link** button. Send it to your friend — opening it seats them as **Black** straight away. (Opening the plain home page also works: the game shows up under *on this server* with a **join as black** button.)
+3. Anyone else who opens it watches. When a game ends, **Rematch** replays the same variant and options with colours swapped. To change variant or options, go back to the home screen and start a new game.
+
+A started game can't be replaced from the home screen while one of its players is still connected. Restarting the server resets everything.
 
 Your seat is remembered per browser tab (reloading is fine). If a player closes their tab, their seat frees up after ~15 s and the next visitor takes it.
 
@@ -69,8 +81,9 @@ Anything that runs `node server.js` and sets `PORT` works (Render, Railway, Fly.
 ## Project layout
 
 ```
-public/game.js      Rules engine (pure functions). Used by BOTH the browser and the server.
-public/app.js       Browser UI: board rendering, clicks, hover preview, animations, online/local modes.
+public/game.js      Rules engine + VARIANTS registry (pure functions). Used by BOTH the browser and the server.
+public/app.js       Browser UI: home/variant menu, board, hover preview, animations, online/local modes.
+                    Routes: #/ home · #/play online game · #/local hot-seat game.
 public/index.html   Page markup + rules text.
 public/style.css    Styles.
 server.js           Zero-dependency HTTP server: static files + JSON API + Server-Sent Events.
@@ -82,12 +95,13 @@ test/               node:test suites (engine rules + server API smoke test).
 
 | Method | Path | Body | Notes |
 |---|---|---|---|
-| POST | `/api/join` | `{token}` | Claims a seat. Returns `{color: "w"\|"b"\|null}` (`null` = spectator). |
-| GET | `/api/events?token=` | — | SSE stream; each message is the full snapshot `{game, gameNo, you, seats, spectators}`. |
+| POST | `/api/create` | `{token, variant, options}` | Starts a game, creator sits as White. e.g. `{"variant":"gravity-sideways-flip","options":{"flipEvery":7}}`. 409 if a started game still has a player connected. |
+| POST | `/api/join` | `{token}` | Claims a free seat. Returns `{color: "w"\|"b"\|null}` (`null` = spectator). 409 if no game exists. |
+| GET | `/api/events?token=` | — | SSE stream; each message is the full snapshot `{game, gameNo, you, seats, spectators}` (`game` is `null` until one is created). |
 | GET | `/api/state?token=` | — | Same snapshot, one-shot. |
 | POST | `/api/move` | `{token, from, to, promo?}` | e.g. `{"from":"e2","to":"e4"}`; `promo` is `Q`/`R`/`B`/`N`. Validated server-side. |
 | POST | `/api/resign` | `{token}` | |
-| POST | `/api/newgame` | `{token}` | Only when the game is over (or no moves yet). Swaps colours. |
+| POST | `/api/rematch` | `{token}` | Only when the game is over. Same variant + options, colours swap. |
 
 The `token` is a random string each browser tab generates (stored in `sessionStorage`).
 
@@ -103,13 +117,13 @@ You've been handed this repo so two people can play one game. Do this:
 4. **Expose it publicly** so the second player can connect:
    - In **GitHub Codespaces**: run `gh codespace ports visibility 3000:public -c $CODESPACE_NAME` (or tell the user to set port 3000 to *Public* in the Ports tab). The URL is `https://$CODESPACE_NAME-3000.$GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN`.
    - On a local machine: use `cloudflared tunnel --url http://localhost:3000` or `ngrok http 3000` if one is installed (ask the user before installing anything).
-5. **Give both players the same URL.** First to open it = White, second = Black.
-6. **Quick health check:** `curl -s localhost:3000/api/state | head -c 200` should print JSON containing `"turn":"w"`.
+5. **Start the game:** one player opens the URL, picks the variant and options, presses **play online** (they become White) and sends the `…/#/play` link to the other player (who becomes Black). To do it headlessly: `curl -s -XPOST localhost:3000/api/create -H 'Content-Type: application/json' -d '{"token":"agent-setup-0001","variant":"gravity-sideways-flip","options":{"flipEvery":7}}'` — then *both* players can join via `/#/play` (White's seat frees up ~15 s after creation because the agent never connects).
+6. **Quick health check:** `curl -s localhost:3000/api/state | head -c 200` should print JSON (`"game":null` until a game is created).
 
-Rules live in exactly one place — `public/game.js` — and the server re-validates every move with it. If the players want to tweak a rule (e.g. flip every N moves), change it there: `FLIP_EVERY` at the top, or the logic in `applyMove` / `applyGravity`, then add a test in `test/engine.test.js`.
+Rules live in exactly one place — `public/game.js` — and the server re-validates every move with it. The flip interval is already a per-game option (`options.flipEvery`). To add a **new variant**, add an entry to `VARIANTS` (id, name, tags, blurb, options spec, rules text) and branch on `state.variant` in `applyMove` / `pieceMoves`; the home screen builds its menu and option inputs from that list automatically. Add tests in `test/engine.test.js`.
 
 Interpretation decisions already made (change only if the players ask):
-- Gravity is applied after **every** move, including the move that flips it (the flip happens on moves 7, 14, 21… and the new direction is applied immediately).
+- Gravity is applied after **every** move, including the move that flips it (with the default N = 7 the flip happens on moves 7, 14, 21… and the new direction is applied immediately).
 - Pawns are walls; nothing is captured by falling — pieces just stop against the first piece in the way.
 - On the move that captures a king the game ends immediately (no gravity applied).
 - Castling: king and rook must never have moved (a gravity slide counts as moving); can't castle out of or through attacked squares.
