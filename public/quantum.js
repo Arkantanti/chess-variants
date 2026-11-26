@@ -335,6 +335,13 @@
     return `${ann.capture ? 'x' : ''}${ann.to}${suffix}`;
   }
 
+  /** Inverse of notation(): "xh4#" -> {to: 'h4', capture: true, flag: 'checkmate'}; null if malformed. */
+  function parseNotation(san) {
+    const m = /^(x?)([a-h][1-8])([+#]?)$/.exec(san || '');
+    if (!m) return null;
+    return { to: m[2], capture: m[1] === 'x', flag: m[3] === '#' ? 'checkmate' : m[3] === '+' ? 'check' : 'quiet' };
+  }
+
   /** "quiet", "capture + check", "mate", ... */
   function flagLabel(ann) {
     const f = ann.flag === 'checkmate' ? 'mate' : ann.flag;
@@ -469,7 +476,7 @@
   return {
     START_KEY, FLAGS, CLAIMS, CLAIM_KINDS,
     sqName, sqIndex, normalizeFen, makeBoard, keyOf, parseBoard, repetitions, fiftyClock,
-    movesOf, legalDestinations, resolve, optionsFor, notation, flagLabel, claimBoards,
+    movesOf, legalDestinations, resolve, optionsFor, notation, parseNotation, flagLabel, claimBoards,
     newGame, applyMove, claim, placement, overlay,
   };
 });

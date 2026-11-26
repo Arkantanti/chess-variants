@@ -41,6 +41,8 @@ The board shows all boards overlaid (faded pieces with %, a 2×2 grid when sever
 
 Hot-seat games on every variant have an **undo** button.
 
+**Browse past positions (every variant, hot-seat and online):** click any move in the moves list (or *start position*) to see the board as it was right after it, or step with the ⏮ ◀ ▶ buttons / ← → Home End keys. While you're looking at the past the board is read-only; **live** (or End) returns to the current position. Past positions are rebuilt by replaying the move history (`GC.replayEntry`), so nothing extra is stored or sent.
+
 The UI previews where your piece will land (hover a highlighted square), shows the gravity direction, and counts down to the next flip.
 
 **No dependencies.** Plain HTML/CSS/JS in the browser plus a small Node server (Node 18+). No `npm install` needed.

@@ -178,6 +178,43 @@ test('rotating variant is listed and keeps the interval option', () => {
   assert.equal(GC.newGame('gravity-rotating', { flipEvery: 4 }).flipEvery, 4);
 });
 
+test('replaying the history rebuilds every past position, on every variant', () => {
+  const games = [['gravity-sideways-flip', { flipEvery: 2 }], ['gravity-rotating', { flipEvery: 1 }]];
+  for (const [variant, options] of games) {
+    // 16 deterministic but varied legal moves (captures, slides, turns).
+    const states = [GC.newGame(variant, options)];
+    for (let i = 0; i < 16 && states.at(-1).status === 'playing'; i++) {
+      const moves = GC.legalMoves(states.at(-1));
+      const m = moves[(i * 7 + 3) % moves.length];
+      states.push(GC.applyMove(states.at(-1), { from: m.from, to: m.to, promo: m.promo }).state);
+    }
+    const live = states.at(-1);
+    let s = GC.newGame(variant, options);
+    live.history.forEach((h, i) => {
+      const res = GC.replayEntry(s, h);
+      assert.ok(res.ok, `${variant} move ${i + 1}: ${res.error}`);
+      s = res.state;
+      assert.deepEqual(s.board, states[i + 1].board, `${variant} after move ${i + 1}`);
+      assert.equal(s.gravity, states[i + 1].gravity);
+    });
+    assert.deepEqual(s, live);
+  }
+
+  // Quantum: announcements and a draw claim replay from their notation.
+  let q = GC.newGame('quantum');
+  const qStates = [q];
+  for (const a of [{ to: 'f3', flag: 'quiet' }, { to: 'e5', flag: 'quiet' }, { to: 'g4', flag: 'quiet' }, { to: 'h4', flag: 'checkmate' }]) {
+    q = GC.applyMove(q, Object.assign({ capture: false }, a)).state;
+    qStates.push(q);
+  }
+  let r = GC.newGame('quantum');
+  q.history.forEach((h, i) => {
+    r = GC.replayEntry(r, h).state;
+    assert.deepEqual(r.boards, qStates[i + 1].boards);
+  });
+  assert.deepEqual(r, q);
+});
+
 test('rejects illegal and out-of-turn moves', () => {
   const s = GC.newGame();
   assert.equal(GC.applyMove(s, { from: 'e7', to: 'e5' }).ok, false);

@@ -523,6 +523,16 @@ button.ghost { background: transparent; }
 .moves li .n { color: var(--faint); }
 .moves li .fx { color: var(--steel); font-size: 12px; }
 .moves li.empty { display: block; color: var(--muted); font-size: 12px; }
+.moves li[data-k] { cursor: pointer; }
+.moves li[data-k]:hover { background: var(--surface-2); }
+.moves li.start { grid-template-columns: 2.4em 1fr; color: var(--muted); }
+.moves li.viewing, .moves li.viewing:hover { background: rgba(201, 163, 90, 0.18); box-shadow: inset 2px 0 0 var(--ochre); }
+.moves-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.moves-nav { display: flex; gap: var(--s1); }
+.moves-nav button { height: 26px; min-width: 28px; padding: 0 var(--s2); font-size: 11px; }
+.moves-nav button[data-nav="live"].on { background: var(--ochre); border-color: var(--ochre); color: #1a1710; }
+.status.viewing { color: var(--ochre); }
+.board-wrap.viewing .board { filter: saturate(0.7); }
 
 .actions { display: flex; gap: var(--s2); }
 .actions button { flex: 1 1 0; min-width: 0; padding: 0 var(--s2); }

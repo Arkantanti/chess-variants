@@ -447,6 +447,20 @@
     return { ok: false, error: 'This variant has no draw claims.' };
   }
 
+  /**
+   * Re-play one history entry on `state`. Past positions are rebuilt this way
+   * (from newGame) instead of being stored, so saved/online games stay small.
+   * Returns {ok, state} like applyMove.
+   */
+  function replayEntry(state, h) {
+    if (state.engine === 'quantum') {
+      if (h.claim) return QC.claim(state, h.claim);
+      const ann = QC.parseNotation(h.san);
+      return ann ? QC.applyMove(state, ann) : { ok: false, error: 'Unreadable move.' };
+    }
+    return applyMove(state, { from: h.from, to: h.to, promo: h.promo || undefined });
+  }
+
   function resign(state, color) {
     if (state.status !== 'playing') return state;
     const s = Object.assign({}, state);
@@ -465,6 +479,6 @@
 
   return {
     FLIP_EVERY, FILES, VARIANTS, DEFAULT_VARIANT, GRAVITY, sq, parse, other,
-    getVariant, normalizeOptions, gravityAt, nextGravity, newGame, legalMoves, movesFrom, applyMove, claim, applyGravity, isAttacked, resign, landingSquare,
+    getVariant, normalizeOptions, gravityAt, nextGravity, newGame, legalMoves, movesFrom, applyMove, claim, replayEntry, applyGravity, isAttacked, resign, landingSquare,
   };
 });

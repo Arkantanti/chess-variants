@@ -26,6 +26,9 @@
     // Quantum chess: chosen destination, its announcement options, the option being
     // hovered (board shows its result), a single board being previewed, thumbnails shown.
     q: { dest: null, options: [], hover: null, preview: null, thumbs: 24, dests: null, destsFor: null },
+    // History browsing: null = the live game, k = the position after k moves (0 = start).
+    view: null,
+    past: { key: null, sig: [], states: [] }, // replayed positions, reused while stepping
   };
   const net = { token: null, you: null, seats: null, gameNo: 0, game: null, loaded: false, connected: false, unreachable: false, joinTried: false };
   let local = null;
@@ -72,7 +75,7 @@
     const [r, f] = GC.parse(name);
     return bottomColor() === 'w' ? { x: f, y: 7 - r } : { x: 7 - f, y: r };
   }
-  const canMove = () => !!game && game.status === 'playing' && (isLocal() || (net.game && net.you === game.turn));
+  const canMove = () => ui.view === null && !!game && game.status === 'playing' && (isLocal() || (net.game && net.you === game.turn));
   function clearSelection() {
     ui.selected = null; ui.moves = [];
     Object.assign(ui.q, { dest: null, options: [], hover: null, preview: null });
@@ -96,6 +99,7 @@
   function onRoute() {
     route = parseRoute();
     clearSelection();
+    ui.view = null;
     ui.message = '';
     ui.flipped = false;
     if (route === 'local') {
@@ -357,8 +361,49 @@
   // ======================================================================
   // Game screen
   // ======================================================================
+  const liveGame = () => (isLocal() ? local : (net.game || GC.newGame()));
+
+  /** Signature of a history entry, to notice when the live history no longer matches the cache. */
+  const sigOf = (h) => [h.color, h.san, h.from || '', h.to || '', h.promo || '', h.claim || ''].join(':');
+
+  /** The position after the first k moves of `live`, rebuilt by replaying its history. */
+  function stateAt(live, k) {
+    const past = ui.past;
+    const key = live.variant + JSON.stringify(live.options || {});
+    if (past.key !== key) Object.assign(past, { key, sig: [], states: [GC.newGame(live.variant, live.options)] });
+    let i = 0;
+    while (i < k && i < past.sig.length && past.sig[i] === sigOf(live.history[i])) i++;
+    past.sig.length = i;
+    past.states.length = i + 1;
+    for (; i < k; i++) {
+      const res = GC.replayEntry(past.states[i], live.history[i]);
+      if (!res.ok) return null;
+      past.states.push(res.state);
+      past.sig.push(sigOf(live.history[i]));
+    }
+    return past.states[k];
+  }
+
+  /** Show the position after k moves (null or the last move = live). */
+  function setView(k) {
+    const n = liveGame().history.length;
+    const next = k === null || k >= n ? null : Math.max(0, k);
+    if (next === ui.view) return;
+    const forward = (next === null ? n : next) === (ui.view === null ? n : ui.view) + 1;
+    clearSelection();
+    ui.message = '';
+    ui.view = next;
+    renderGame(forward); // stepping forward one move animates it
+    const cur = $('moves').querySelector('.viewing');
+    if (cur) cur.scrollIntoView({ block: 'nearest' });
+  }
+
   function renderGame(animate) {
-    game = isLocal() ? local : (net.game || GC.newGame());
+    const live = liveGame();
+    if (ui.view !== null && ui.view >= live.history.length) ui.view = null;
+    game = ui.view === null ? live : stateAt(live, ui.view);
+    if (!game) { ui.view = null; game = live; ui.message = 'Could not rebuild that position.'; }
+    $('game').querySelector('.board-wrap').classList.toggle('viewing', ui.view !== null);
     const quantum = isQuantum(game);
     $('gravity-card').hidden = quantum;
     $('gravity-edge').hidden = quantum;
@@ -376,7 +421,7 @@
     }
     renderBars();
     renderStatus();
-    renderMoves();
+    renderMoves(live);
     renderButtons();
     if (animate && !quantum) animateLastMove(game.lastMove);
   }
@@ -510,6 +555,13 @@
     const el = $('status');
     el.className = 'status';
     let text;
+    if (ui.view !== null) {
+      const n = liveGame().history.length;
+      el.classList.add('viewing');
+      el.textContent = ui.view === 0 ? `Start position · of ${plural(n, 'move')}` : `After move ${ui.view} of ${n}`;
+      setHint();
+      return;
+    }
     if (!isLocal() && !net.loaded) text = net.unreachable ? 'Can’t reach the server' : 'Connecting…';
     else if (!isLocal() && !net.game) text = 'No game on this server yet';
     else if (game.status === 'over') {
@@ -537,6 +589,12 @@
     const el = $('hint');
     if (html) { el.innerHTML = html; return; }
     if (ui.message) { el.innerHTML = `<span class="error">${escapeHtml(ui.message)}</span>`; return; }
+    if (ui.view !== null) {
+      const h = liveGame().history[ui.view - 1];
+      const what = h ? `${NAME[h.color]} played <strong>${escapeHtml(h.san)}</strong>. ` : '';
+      el.innerHTML = `${what}You’re looking at the past: ← → step through moves, click any move, or press <strong>live</strong> to return.`;
+      return;
+    }
     if (!isLocal()) {
       if (!net.loaded) { el.textContent = net.unreachable ? 'Start it with npm start, or play on this device from the home screen.' : ''; return; }
       if (!net.game) { el.innerHTML = '<a href="#/">Pick a variant</a> to start one.'; return; }
@@ -560,44 +618,78 @@
     el.textContent = !net.you ? 'You’re watching this game.' : `Waiting for ${NAME[game.turn]} to move…`;
   }
 
-  function renderMoves() {
+  /** The moves list always shows the LIVE game; the entry being viewed is highlighted. */
+  function renderMoves(live) {
     const ol = $('moves');
     ol.innerHTML = '';
-    if (isQuantum(game)) {
-      if (!game.history.length) ol.innerHTML = '<li class="empty">no moves yet</li>';
-      for (const h of game.history) {
+    const n = live.history.length;
+    const viewed = ui.view === null ? n : ui.view; // moves applied in what the board shows
+    const nav = $('moves-nav');
+    nav.querySelector('[data-nav="start"]').disabled = !n || viewed === 0;
+    nav.querySelector('[data-nav="prev"]').disabled = !n || viewed === 0;
+    nav.querySelector('[data-nav="next"]').disabled = ui.view === null;
+    nav.querySelector('[data-nav="live"]').disabled = ui.view === null;
+    nav.querySelector('[data-nav="live"]').classList.toggle('on', ui.view !== null);
+    const mark = (li, k) => {
+      li.dataset.k = k;
+      if (ui.view !== null && k === viewed) li.classList.add('viewing');
+    };
+    if (n) {
+      const start = document.createElement('li');
+      start.className = 'start';
+      start.innerHTML = '<span class="n">0.</span><span>start position</span>';
+      mark(start, 0);
+      ol.appendChild(start);
+    }
+    if (isQuantum(live)) {
+      if (!n) ol.innerHTML = '<li class="empty">no moves yet</li>';
+      live.history.forEach((h, i) => {
         const li = document.createElement('li');
         if (h.claim) li.classList.add('flip');
         li.innerHTML = `<span class="n">${h.n}.</span><span class="dot ${h.color}"></span><span>${escapeHtml(h.san)}</span><span class="fx">${escapeHtml(plural(h.boards, 'board'))}</span>`;
+        mark(li, i + 1);
         ol.appendChild(li);
-      }
-      ol.scrollTop = ol.scrollHeight;
+      });
+      if (ui.view === null) ol.scrollTop = ol.scrollHeight;
       return;
     }
-    if (!game.history.length) {
+    if (!n) {
       const li = document.createElement('li');
       li.className = 'empty';
-      li.textContent = `no moves yet · gravity ${verbOf(game)} after move ${game.flipEvery}`;
+      li.textContent = `no moves yet · gravity ${verbOf(live)} after move ${live.flipEvery}`;
       ol.appendChild(li);
       return;
     }
-    for (const h of game.history) {
+    for (const [i, h] of live.history.entries()) {
       const li = document.createElement('li');
+      mark(li, i + 1);
       if (h.flipped) li.classList.add('flip');
       const fx = [];
-      if (h.flipped) fx.push(variantOf(game).cycle.length > 2 ? `${ARROW[screenDir(h.gravityDir)]} turn` : '⇄ flip');
+      if (h.flipped) fx.push(variantOf(live).cycle.length > 2 ? `${ARROW[screenDir(h.gravityDir)]} turn` : '⇄ flip');
       if (h.gravity.length) fx.push('↯' + h.gravity.length);
       li.innerHTML = `<span class="n">${h.n}.</span><span class="dot ${h.color}"></span><span>${escapeHtml(h.san)}</span><span class="fx">${fx.join(' ')}</span>`;
       if (h.gravity.length) li.title = 'Gravity moved: ' + h.gravity.map((g) => `${g.from}→${g.to}`).join(', ');
       ol.appendChild(li);
     }
-    ol.scrollTop = ol.scrollHeight;
+    if (ui.view === null) ol.scrollTop = ol.scrollHeight;
   }
+
+  $('moves').addEventListener('click', (e) => {
+    const li = e.target.closest('li[data-k]');
+    if (li) setView(Number(li.dataset.k));
+  });
+  $('moves-nav').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-nav]');
+    if (!b) return;
+    const n = liveGame().history.length;
+    const cur = ui.view === null ? n : ui.view;
+    setView({ start: 0, prev: cur - 1, next: cur + 1, live: null }[b.dataset.nav]);
+  });
 
   function renderButtons() {
     const hasGame = isLocal() || !!net.game;
     const seated = isLocal() || !!net.you;
-    const playing = game.status === 'playing';
+    const playing = liveGame().status === 'playing';
     $('btn-resign').disabled = !hasGame || !seated || !playing;
     const btnNew = $('btn-new');
     btnNew.textContent = isLocal() ? 'Restart' : 'Rematch';
@@ -765,6 +857,16 @@
       if (opt) { e.preventDefault(); playAnnouncement(opt); }
       return;
     }
+    const typing = e.target.closest && e.target.closest('input, textarea, select');
+    const modalOpen = !$('promo-modal').hidden || !$('rules-modal').hidden;
+    if (route !== 'home' && !typing && !modalOpen && !e.ctrlKey && !e.metaKey && !e.altKey
+      && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && !ui.q.dest) {
+      const n = liveGame().history.length;
+      const cur = ui.view === null ? n : ui.view;
+      e.preventDefault();
+      setView({ ArrowLeft: cur - 1, ArrowRight: cur + 1, Home: 0, End: null }[e.key]);
+      return;
+    }
     if (e.key !== 'Escape') return;
     closeModals();
     if (route !== 'home' && (ui.selected || ui.q.dest || ui.q.preview)) {
@@ -785,8 +887,12 @@
   });
 
   $('btn-flip').onclick = () => { ui.flipped = !ui.flipped; renderGame(false); };
+  /** Leave history browsing before acting on the game. */
+  function toLive() { ui.view = null; game = liveGame(); }
+
   $('btn-undo').onclick = () => {
     if (!isLocal() || !ui.undo.length) return;
+    toLive();
     local = ui.undo.pop();
     saveLocal();
     clearSelection();
@@ -800,6 +906,7 @@
   $('btn-rules').onclick = openRules;
 
   $('btn-resign').onclick = async () => {
+    toLive();
     const who = isLocal() ? game.turn : net.you;
     if (!confirm(`Resign as ${NAME[who]}?`)) return;
     if (isLocal()) { pushUndo(); local = GC.resign(local, who); saveLocal(); clearSelection(); renderGame(false); return; }
@@ -807,6 +914,7 @@
   };
 
   $('btn-new').onclick = async () => {
+    toLive();
     if (isLocal()) {
       if (local.status === 'playing' && local.moveCount > 0 && !confirm('Restart this game from the beginning?')) return;
       pushUndo();
@@ -1120,8 +1228,9 @@
     Object.assign(net, { you: msg.you, seats: msg.seats, gameNo: msg.gameNo, game: msg.game, loaded: true, unreachable: false });
 
     if (route === 'online') {
+      if (!sameGame) ui.view = null; // a new game or rematch: browsing the old one makes no sense
       if (changed || youChanged) { clearSelection(); ui.message = ''; }
-      if (changed || youChanged || !ui.selected) renderAll(isNextMove);
+      if (changed || youChanged || !ui.selected) renderAll(isNextMove && ui.view === null);
       else { renderTopbar(); renderBars(); renderStatus(); renderButtons(); }
       maybeJoin();
     } else if (route === 'home') {

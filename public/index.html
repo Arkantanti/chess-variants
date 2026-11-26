@@ -66,7 +66,15 @@
       </div>
 
       <div class="card moves">
-        <div class="card-label">moves</div>
+        <div class="moves-head">
+          <div class="card-label">moves</div>
+          <div class="moves-nav" id="moves-nav">
+            <button data-nav="start" title="Start position (Home)" aria-label="Start position">⏮</button>
+            <button data-nav="prev" title="Previous move (←)" aria-label="Previous move">◀</button>
+            <button data-nav="next" title="Next move (→)" aria-label="Next move">▶</button>
+            <button data-nav="live" title="Back to the current position (End)">live</button>
+          </div>
+        </div>
         <ol id="moves"></ol>
       </div>
 
