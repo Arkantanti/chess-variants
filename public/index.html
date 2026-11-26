@@ -37,6 +37,7 @@
       <div class="board-wrap">
         <div class="gravity-edge" id="gravity-edge" aria-hidden="true"></div>
         <div class="board" id="board" role="grid" aria-label="Chess board"></div>
+        <div class="q-popover" id="q-popover" hidden></div>
       </div>
       <div class="player-bar" id="bar-bottom"></div>
     </section>
@@ -56,12 +57,26 @@
         <div class="flip-meter" id="flip-meter"></div>
       </div>
 
+      <div class="card quantum-card" id="quantum-card" hidden>
+        <div class="q-head">
+          <div class="gravity-text" id="q-count"></div>
+          <div class="meta" id="q-mode"></div>
+        </div>
+        <div class="q-claims" id="q-claims"></div>
+      </div>
+
       <div class="card moves">
         <div class="card-label">moves</div>
         <ol id="moves"></ol>
       </div>
 
+      <div class="card boards-card" id="boards-card" hidden>
+        <div class="card-label">boards <span class="note" id="boards-note"></span></div>
+        <div class="thumbs" id="thumbs"></div>
+      </div>
+
       <div class="actions">
+        <button id="btn-undo" hidden>Undo</button>
         <button id="btn-new">New game</button>
         <button id="btn-resign">Resign</button>
         <button id="btn-flip" title="Flip board">Flip</button>
@@ -85,10 +100,11 @@
         <button class="icon-btn" id="rules-close" aria-label="Close">✕</button>
       </div>
       <ul class="rules-list" id="rules-list"></ul>
-      <p class="meta">Tip: hover a highlighted square to preview where your piece lands after gravity.</p>
+      <p class="meta" id="rules-tip">Tip: hover a highlighted square to preview where your piece lands after gravity.</p>
     </div>
   </div>
 
+  <script src="quantum.js"></script>
   <script src="game.js"></script>
   <script src="app.js"></script>
 </body>

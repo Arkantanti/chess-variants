@@ -24,9 +24,9 @@
  * Directions are named after the board edge they pull toward: 'h', '8', 'a', '1'.
  */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.GravityChess = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./quantum.js'));
+  else root.GravityChess = factory(root.QuantumChess);
+})(typeof self !== 'undefined' ? self : this, function (QC) {
   'use strict';
 
   const FLIP_EVERY = 7;
@@ -52,8 +52,9 @@
 
   /*
    * Variant registry. The home screen lists these; `options` become inputs.
-   * Every variant currently runs on the gravity engine below and differs only in
-   * `cycle`; a future variant can branch on state.variant inside applyMove / pieceMoves.
+   * Gravity variants run on the engine below and differ only in `cycle`.
+   * A variant with `engine: 'quantum'` runs on public/quantum.js instead;
+   * newGame / applyMove / claim / resign dispatch on state.engine.
    */
   const VARIANTS = [
     {
@@ -97,6 +98,26 @@
         'If the side to move has no moves at all, the game is a draw.',
       ],
     },
+    {
+      id: 'quantum',
+      name: 'Quantum chess',
+      tags: ['quantum'],
+      engine: 'quantum',
+      blurb: 'You never say which piece moves, only where it lands. The game becomes a set of possible boards that splits and collapses with every announcement.',
+      options: [],
+      rules: () => [
+        'The game is a <strong>set of ordinary chess boards</strong>, all with the same side to move. It starts as one board: the normal starting position. Everyone sees every board; nothing is random or hidden.',
+        'On your turn you don’t name a piece. You announce the <strong>destination square</strong>, <strong>capture or not</strong> (en passant counts as a capture), and exactly one of <strong>quiet / check / checkmate</strong>. Castling is announced by the king’s destination.',
+        'On every board, <strong>every</strong> legal move matching the announcement exactly makes a new board: a board where several pieces match <strong>splits</strong>, a board with no match <strong>disappears</strong>. You may only announce something that matches on at least one board.',
+        'Flags are exact: <em>quiet</em> excludes check and mate, <em>check</em> means check but not mate. A promoting pawn becomes all four pieces, each on its own board.',
+        'Identical boards merge. All boards count equally; the % on a piece is how many boards have it there.',
+        'A valid <strong>checkmate</strong> announcement wins immediately.',
+        '<strong>Draw claims</strong> (instead of moving): the set collapses to the boards where the claim holds, and if there is at least one the game is drawn. This works even if the claim fails on other boards.',
+        '<em>Stalemate:</em> you have no legal move and aren’t in check. If you have no move on any board, this is your only option.',
+        '<em>Threefold repetition:</em> the current position has occurred three times on that board. <em>50-move rule:</em> 50 moves by each side on that board without a capture or pawn move.',
+        'Each board remembers its own history for these claims, so the same position reached by different routes can be several boards until a capture or pawn move resets the history.',
+      ],
+    },
   ];
   const DEFAULT_VARIANT = VARIANTS[0].id;
 
@@ -132,6 +153,7 @@
 
   function newGame(variantId, rawOptions) {
     const variant = getVariant(variantId) ? variantId : DEFAULT_VARIANT;
+    if (getVariant(variant).engine === 'quantum') return QC.newGame();
     const options = normalizeOptions(variant, rawOptions);
     const back = ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R'];
     const board = Array.from({ length: 8 }, () => Array(8).fill(null));
@@ -334,6 +356,7 @@
    * The returned state's lastMove describes what happened (incl. gravity slides).
    */
   function applyMove(state, input) {
+    if (state.engine === 'quantum') return QC.applyMove(state, input);
     if (!input || state.status !== 'playing') return { ok: false, error: 'The game is over.' };
     const fromPos = parse(input.from), toPos = parse(input.to);
     if (!fromPos || !toPos) return { ok: false, error: 'Bad square.' };
@@ -418,9 +441,15 @@
     return { ok: true, state: s };
   }
 
+  /** Claim a draw (quantum only): 'stalemate' | 'threefold' | 'fifty'. */
+  function claim(state, kind) {
+    if (state.engine === 'quantum') return QC.claim(state, kind);
+    return { ok: false, error: 'This variant has no draw claims.' };
+  }
+
   function resign(state, color) {
     if (state.status !== 'playing') return state;
-    const s = clone(state);
+    const s = Object.assign({}, state);
     s.status = 'over';
     s.winner = other(color);
     s.reason = 'resignation';
@@ -436,6 +465,6 @@
 
   return {
     FLIP_EVERY, FILES, VARIANTS, DEFAULT_VARIANT, GRAVITY, sq, parse, other,
-    getVariant, normalizeOptions, gravityAt, nextGravity, newGame, legalMoves, movesFrom, applyMove, applyGravity, isAttacked, resign, landingSquare,
+    getVariant, normalizeOptions, gravityAt, nextGravity, newGame, legalMoves, movesFrom, applyMove, claim, applyGravity, isAttacked, resign, landingSquare,
   };
 });

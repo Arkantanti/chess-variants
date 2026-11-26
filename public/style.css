@@ -524,8 +524,122 @@ button.ghost { background: transparent; }
 .moves li .fx { color: var(--steel); font-size: 12px; }
 .moves li.empty { display: block; color: var(--muted); font-size: 12px; }
 
-.actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s2); }
-.actions button { padding: 0 var(--s2); }
+.actions { display: flex; gap: var(--s2); }
+.actions button { flex: 1 1 0; min-width: 0; padding: 0 var(--s2); }
+
+/* ---------- quantum chess ---------- */
+.sq.dest { cursor: pointer; }
+.sq.dest::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 0.5cqw var(--hl-mark);
+  pointer-events: none;
+  z-index: 2;
+}
+.sq.dest:hover::after { box-shadow: inset 0 0 0 0.8cqw rgba(18, 22, 20, 0.45); }
+.sq.selected.dest::after { box-shadow: inset 0 0 0 0.8cqw rgba(18, 22, 20, 0.55); }
+.board.previewing { outline: 2px dashed var(--steel); outline-offset: 3px; }
+
+.q-badge, .q-pct {
+  position: absolute;
+  z-index: 2;
+  padding: 0 0.4cqw;
+  border-radius: 0.6cqw;
+  background: rgba(18, 22, 20, 0.78);
+  color: var(--text);
+  font: 500 1.55cqw/1.35 var(--mono);
+  pointer-events: none;
+}
+.q-badge { right: 4%; bottom: 4%; }
+.q-mini { position: absolute; inset: 0; display: grid; grid-template: 1fr 1fr / 1fr 1fr; z-index: 1; }
+.q-mini > span { position: relative; }
+.q-mini .piece { font-size: 4.2cqw; }
+.q-mini .q-pct { left: 50%; bottom: 0; transform: translateX(-50%); font-size: 1.2cqw; }
+.q-more { display: grid; place-items: center; font: 500 1.8cqw/1 var(--mono); color: #1b201d; }
+
+.q-popover {
+  position: absolute;
+  z-index: 20;
+  min-width: 230px;
+  margin: 0 var(--s2);
+  padding: var(--s2);
+  display: grid;
+  gap: var(--s1);
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-md);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  animation: fade 0.15s var(--ease);
+}
+.q-popover .card-label { padding: 2px var(--s1) var(--s1); }
+.q-option {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  height: 34px;
+  padding: 0 var(--s2);
+  text-align: left;
+}
+.q-option:hover:not(:disabled) { border-color: var(--ochre); }
+.q-option kbd {
+  min-width: 20px;
+  padding: 2px 4px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  color: var(--muted);
+  font: 11px/1 var(--mono);
+  text-align: center;
+}
+.q-option .label { flex: 1; color: var(--text); }
+.q-option .san { color: var(--steel); }
+.q-option .count { color: var(--muted); font-size: 12px; }
+.q-popover .meta { padding: 0 var(--s1); font-size: 11px; }
+
+.quantum-card { display: grid; gap: var(--s3); }
+.q-head { display: grid; gap: 2px; }
+.q-claims { display: flex; gap: var(--s2); }
+.q-claims button { flex: 1 1 0; min-width: 0; height: 32px; padding: 0 var(--s1); font-size: 12px; }
+.q-claims button .n { color: var(--ochre); }
+
+.boards-card { flex: 1 1 0; min-height: 96px; display: flex; flex-direction: column; gap: var(--s2); padding-bottom: var(--s2); }
+.boards-card .note { color: var(--faint); text-transform: none; }
+.thumbs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  align-content: start;
+  gap: var(--s2);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+.thumb {
+  height: auto;
+  padding: 3px;
+  display: grid;
+  gap: 2px;
+  text-transform: none;
+}
+.thumb.active { border-color: var(--ochre); background: var(--surface-2); }
+.thumb-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  aspect-ratio: 1;
+  border-radius: 3px;
+  overflow: hidden;
+  container-type: inline-size;
+}
+.thumb-grid > span { position: relative; aspect-ratio: 1; }
+.thumb-grid > .l { background: var(--light); }
+.thumb-grid > .d { background: var(--dark); }
+.thumb-grid .piece { font-size: 11cqw; -webkit-text-stroke: 0; cursor: inherit; }
+.thumb-label { font: 10px/1.2 var(--mono); color: var(--muted); }
+.thumbs .more { grid-column: 1 / -1; height: 30px; font-size: 12px; }
+
+.vc-rank .q-badge { font-size: 2.6cqw; }
+.vc-rank .q-mini .piece { font-size: 5cqw; }
 
 /* ---------- modals ---------- */
 .modal {

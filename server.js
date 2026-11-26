@@ -131,7 +131,21 @@ const api = {
     const color = colorOf(body.token);
     if (!color) return [403, { error: 'You are spectating.' }];
     if (game.turn !== color) return [409, { error: 'Not your turn.' }];
-    const res = GC.applyMove(game, { from: body.from, to: body.to, promo: body.promo });
+    // Gravity variants send {from, to, promo}; quantum sends {to, capture, flag}.
+    const res = GC.applyMove(game, { from: body.from, to: body.to, promo: body.promo, capture: body.capture, flag: body.flag });
+    if (!res.ok) return [400, { error: res.error }];
+    game = res.state;
+    broadcast();
+    return [200, { ok: true }];
+  },
+
+  // Quantum chess draw claims: {kind: 'stalemate' | 'threefold' | 'fifty'}.
+  async 'POST /api/claim'(body) {
+    if (!game) return [409, { error: 'No game in progress.' }];
+    const color = colorOf(body.token);
+    if (!color) return [403, { error: 'You are spectating.' }];
+    if (game.turn !== color) return [409, { error: 'Not your turn.' }];
+    const res = GC.claim(game, body.kind);
     if (!res.ok) return [400, { error: res.error }];
     game = res.state;
     broadcast();

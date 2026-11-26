@@ -9,6 +9,7 @@
   'use strict';
 
   const GC = window.GravityChess;
+  const QC = window.QuantumChess;
   const GLYPH = { K: '♚', Q: '♛', R: '♜', B: '♝', N: '♞', P: '♟' };
   const VS = '︎'; // force text (not emoji) rendering
   const NAME = { w: 'White', b: 'Black' };
@@ -19,7 +20,13 @@
   const OPTS_KEY = 'chess-variants-options';
   const TOKEN_KEY = 'chess-variants-token';
 
-  const ui = { selected: null, moves: [], flipped: false, message: '', cards: new Map() };
+  const ui = {
+    selected: null, moves: [], flipped: false, message: '', cards: new Map(),
+    undo: [], // hot-seat only: earlier local states (memory, not saved)
+    // Quantum chess: chosen destination, its announcement options, the option being
+    // hovered (board shows its result), a single board being previewed, thumbnails shown.
+    q: { dest: null, options: [], hover: null, preview: null, thumbs: 24, dests: null, destsFor: null },
+  };
   const net = { token: null, you: null, seats: null, gameNo: 0, game: null, loaded: false, connected: false, unreachable: false, joinTried: false };
   let local = null;
   let route = 'home';
@@ -38,7 +45,10 @@
   const shareLink = () => location.origin + location.pathname + '#/play';
   const variantOf = (g) => GC.getVariant(g.variant) || GC.VARIANTS[0];
   const verbOf = (g) => variantOf(g).verb;                       // 'flips' | 'turns'
-  const optionsSummary = (g) => `${verbOf(g)} every ${plural(g.flipEvery, 'move')}`;
+  const isQuantum = (g) => !!g && g.engine === 'quantum';
+  const optionsSummary = (g) => isQuantum(g)
+    ? plural(g.boards.length, 'board')
+    : `${verbOf(g)} every ${plural(g.flipEvery, 'move')}`;
 
   // Gravity direction (board edge it pulls toward) → how it looks/reads.
   const ARROW = { right: '→', left: '←', up: '↑', down: '↓' };
@@ -63,7 +73,10 @@
     return bottomColor() === 'w' ? { x: f, y: 7 - r } : { x: 7 - f, y: r };
   }
   const canMove = () => !!game && game.status === 'playing' && (isLocal() || (net.game && net.you === game.turn));
-  function clearSelection() { ui.selected = null; ui.moves = []; }
+  function clearSelection() {
+    ui.selected = null; ui.moves = [];
+    Object.assign(ui.q, { dest: null, options: [], hover: null, preview: null });
+  }
 
   // ======================================================================
   // Routing
@@ -216,6 +229,21 @@
 
   // Little illustration: one rank after gravity has pulled pieces to the h-file.
   const ART = [null, null, 'wP', null, 'bN', 'wB', 'bQ', 'wK'];
+  // Quantum: one rank of an overlay, some pieces only on some boards.
+  const QART = [null, 'P', null, [['N', 50], ['P', 50]], null, [['q', 50]], 'K', [['b', 33], ['n', 33], ['r', 33]]];
+  function vcArt(v) {
+    if (v.engine === 'quantum') {
+      const cell = (x) => {
+        if (!x) return '<span></span>';
+        if (typeof x === 'string') return `<span>${pieceHtml(x)}</span>`;
+        if (x.length === 1) return `<span>${pieceHtml(x[0][0], x[0][1] / 100)}<span class="q-badge">${x[0][1]}%</span></span>`;
+        return `<span><span class="q-mini">${x.map(([p, n]) => `<span>${pieceHtml(p, n / 100)}</span>`).join('')}</span></span>`;
+      };
+      return `<div class="vc-rank">${QART.map(cell).join('')}</div>`;
+    }
+    const art = ART.map((p) => `<span>${p ? `<span class="piece ${p[0]}">${glyph(p[1])}</span>` : ''}</span>`).join('');
+    return `<div class="vc-rank">${art}</div>${vcArrows(v)}`;
+  }
   const vcArrows = (v) => v.cycle.length === 2
     ? `<span class="vc-arrow">${seatArrow(v.cycle[0])}</span>`
     : `<span class="vc-arrow cycle" title="gravity cycle">${v.cycle.map(seatArrow).join(' ')}</span>`;
@@ -227,7 +255,6 @@
       const opts = loadOpts(v.id);
       const card = document.createElement('article');
       card.className = 'card variant-card';
-      const art = ART.map((p) => `<span>${p ? `<span class="piece ${p[0]}">${glyph(p[1])}</span>` : ''}</span>`).join('');
       const fields = v.options.map((o) => `
         <div class="field">
           <label class="field-label" for="opt-${v.id}-${o.key}">${escapeHtml(o.label)}</label>
@@ -243,10 +270,10 @@
           <h2>${escapeHtml(v.name)}</h2>
           <div class="chips">${v.tags.map((t) => `<span class="chip tag">${escapeHtml(t)}</span>`).join(' ')}</div>
         </div>
-        <div class="vc-art" aria-hidden="true"><div class="vc-rank">${art}</div>${vcArrows(v)}</div>
+        <div class="vc-art" aria-hidden="true">${vcArt(v)}</div>
         <p class="vc-blurb">${escapeHtml(v.blurb)}</p>
         <details class="vc-rules"><summary>rules</summary><ul class="rules-list"></ul></details>
-        <div class="vc-options">${fields}</div>
+        ${fields ? `<div class="vc-options">${fields}</div>` : ''}
         <div class="vc-actions">
           <button class="primary" data-act="online">play online</button>
           <button data-act="local">play on this device</button>
@@ -285,6 +312,7 @@
         if (saved && saved.status === 'playing' && saved.moveCount > 0
           && !confirm('Start a new hot-seat game? Your unfinished one on this device will be replaced.')) return;
         local = GC.newGame(v.id, o);
+        ui.undo = [];
         saveLocal();
         go('#/local');
       };
@@ -331,13 +359,26 @@
   // ======================================================================
   function renderGame(animate) {
     game = isLocal() ? local : (net.game || GC.newGame());
-    renderBoard();
-    renderGravity(animate);
+    const quantum = isQuantum(game);
+    $('gravity-card').hidden = quantum;
+    $('gravity-edge').hidden = quantum;
+    $('quantum-card').hidden = !quantum;
+    $('boards-card').hidden = !quantum;
+    if (quantum) {
+      renderTopbar(); // its chip shows the board count
+      renderQuantumBoard();
+      renderQuantumPanel();
+    } else {
+      $('q-popover').hidden = true;
+      $('board').classList.remove('previewing');
+      renderBoard();
+      renderGravity(animate);
+    }
     renderBars();
     renderStatus();
     renderMoves();
     renderButtons();
-    if (animate) animateLastMove(game.lastMove);
+    if (animate && !quantum) animateLastMove(game.lastMove);
   }
 
   function renderBoard() {
@@ -509,6 +550,7 @@
       el.innerHTML = isLocal() || net.you ? `Press <strong>${isLocal() ? 'restart' : 'rematch'}</strong> to play again.` : '';
       return;
     }
+    if (isQuantum(game)) { el.innerHTML = quantumHint(); return; }
     if (canMove()) {
       el.textContent = ui.selected
         ? 'Hover a highlighted square to preview where gravity drops your piece.'
@@ -521,6 +563,17 @@
   function renderMoves() {
     const ol = $('moves');
     ol.innerHTML = '';
+    if (isQuantum(game)) {
+      if (!game.history.length) ol.innerHTML = '<li class="empty">no moves yet</li>';
+      for (const h of game.history) {
+        const li = document.createElement('li');
+        if (h.claim) li.classList.add('flip');
+        li.innerHTML = `<span class="n">${h.n}.</span><span class="dot ${h.color}"></span><span>${escapeHtml(h.san)}</span><span class="fx">${escapeHtml(plural(h.boards, 'board'))}</span>`;
+        ol.appendChild(li);
+      }
+      ol.scrollTop = ol.scrollHeight;
+      return;
+    }
     if (!game.history.length) {
       const li = document.createElement('li');
       li.className = 'empty';
@@ -551,6 +604,8 @@
     btnNew.disabled = !hasGame || !seated || (!isLocal() && playing);
     btnNew.classList.toggle('primary', hasGame && seated && !playing);
     $('btn-rules').disabled = !hasGame;
+    $('btn-undo').hidden = !isLocal();
+    $('btn-undo').disabled = !ui.undo.length;
   }
 
   // ---------- animation ----------
@@ -623,6 +678,7 @@
   // ---------- input ----------
   function onSquareClick(name) {
     ui.message = '';
+    if (isQuantum(game)) { onQuantumClick(name); return; }
     const cands = ui.moves.filter((m) => m.to === name);
     if (ui.selected && cands.length) {
       const from = ui.selected;
@@ -659,6 +715,9 @@
     if (!v) return;
     $('rules-title').textContent = v.name;
     $('rules-list').innerHTML = v.rules(g.options || { flipEvery: g.flipEvery }).map((r) => `<li>${r}</li>`).join('');
+    $('rules-tip').textContent = isQuantum(g)
+      ? 'Tip: click a highlighted square, then hover an announcement to see the boards it leaves. Number keys pick an option; Esc cancels.'
+      : 'Tip: hover a highlighted square to preview where your piece lands after gravity.';
     $('rules-modal').hidden = false;
   }
 
@@ -674,6 +733,7 @@
     if (isLocal()) {
       const res = GC.applyMove(local, { from, to, promo });
       if (!res.ok) { ui.message = res.error; renderGame(false); return; }
+      pushUndo();
       local = res.state;
       saveLocal();
       renderGame(true);
@@ -694,13 +754,24 @@
   });
   $('board').addEventListener('mouseover', (e) => {
     const sq = e.target.closest('.sq');
-    if (sq && ui.selected) showPreview(sq.dataset.sq);
+    if (!sq || route === 'home') return;
+    if (isQuantum(game)) { if (!ui.q.dest) setHint(squareBreakdown(sq.dataset.sq)); return; }
+    if (ui.selected) showPreview(sq.dataset.sq);
   });
   $('board').addEventListener('mouseleave', () => { clearPreview(); setHint(); });
   document.addEventListener('keydown', (e) => {
+    if (route !== 'home' && isQuantum(game) && ui.q.dest && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const opt = ui.q.options[Number(e.key) - 1];
+      if (opt) { e.preventDefault(); playAnnouncement(opt); }
+      return;
+    }
     if (e.key !== 'Escape') return;
     closeModals();
-    if (route !== 'home' && ui.selected) { clearSelection(); renderGame(false); }
+    if (route !== 'home' && (ui.selected || ui.q.dest || ui.q.preview)) {
+      if (ui.q.dest) Object.assign(ui.q, { dest: null, options: [], hover: null });
+      else clearSelection();
+      renderGame(false);
+    }
   });
   document.querySelectorAll('.modal').forEach((m) => m.addEventListener('click', (e) => { if (e.target === m) closeModals(); }));
   $('rules-close').onclick = closeModals;
@@ -714,18 +785,31 @@
   });
 
   $('btn-flip').onclick = () => { ui.flipped = !ui.flipped; renderGame(false); };
+  $('btn-undo').onclick = () => {
+    if (!isLocal() || !ui.undo.length) return;
+    local = ui.undo.pop();
+    saveLocal();
+    clearSelection();
+    ui.message = '';
+    renderGame(false);
+  };
+  function pushUndo() {
+    ui.undo.push(local);
+    if (ui.undo.length > 200) ui.undo.shift();
+  }
   $('btn-rules').onclick = openRules;
 
   $('btn-resign').onclick = async () => {
     const who = isLocal() ? game.turn : net.you;
     if (!confirm(`Resign as ${NAME[who]}?`)) return;
-    if (isLocal()) { local = GC.resign(local, who); saveLocal(); clearSelection(); renderGame(false); return; }
+    if (isLocal()) { pushUndo(); local = GC.resign(local, who); saveLocal(); clearSelection(); renderGame(false); return; }
     try { await post('api/resign', { token: net.token }); } catch (e) { ui.message = e.message; renderGame(false); }
   };
 
   $('btn-new').onclick = async () => {
     if (isLocal()) {
       if (local.status === 'playing' && local.moveCount > 0 && !confirm('Restart this game from the beginning?')) return;
+      pushUndo();
       local = GC.newGame(local.variant, local.options);
       saveLocal();
       clearSelection();
@@ -737,13 +821,265 @@
   };
 
   // ======================================================================
+  // Quantum chess screen
+  // ======================================================================
+  const pieceHtml = (letter, opacity) => {
+    const c = letter === letter.toUpperCase() ? 'w' : 'b';
+    const style = opacity !== undefined && opacity < 1 ? ` style="opacity:${(0.2 + 0.8 * opacity).toFixed(2)}"` : '';
+    return `<span class="piece ${c}"${style}>${glyph(letter.toUpperCase())}</span>`;
+  };
+  const PIECE_NAME = { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
+  const pieceName = (l) => `${l === l.toUpperCase() ? 'White' : 'Black'} ${PIECE_NAME[l.toLowerCase()]}`;
+  function percent(count, total) {
+    const p = (count / total) * 100;
+    if (p < 1) return '<1%';
+    if (p > 99 && count < total) return '>99%';
+    return `${Math.round(p)}%`;
+  }
+
+  /** Destinations for the current game state (cached: this walks every board). */
+  function quantumDests() {
+    if (ui.q.destsFor !== game.boards) {
+      ui.q.dests = game.status === 'playing' ? QC.legalDestinations(game.boards) : new Set();
+      ui.q.destsFor = game.boards;
+    }
+    return ui.q.dests;
+  }
+  const hoveredOption = () => (ui.q.hover !== null ? ui.q.options[ui.q.hover] : null);
+  /** The boards the main board is currently drawing. */
+  function shownBoards() {
+    if (ui.q.preview) return [ui.q.preview];
+    const h = hoveredOption();
+    return h ? h.boards : game.boards;
+  }
+
+  function quantumSquare(info, total) {
+    const { pieces } = info;
+    if (!pieces.length) return '';
+    if (pieces.length === 1) {
+      const { piece, count } = pieces[0];
+      if (count === total) return pieceHtml(piece);
+      return pieceHtml(piece, count / total) + `<span class="q-badge">${percent(count, total)}</span>`;
+    }
+    const shown = pieces.length > 4 ? pieces.slice(0, 3) : pieces;
+    const cells = shown.map(({ piece, count }) => `<span>${pieceHtml(piece, count / total)}<span class="q-pct">${percent(count, total)}</span></span>`);
+    if (pieces.length > 4) cells.push(`<span class="q-more">+${pieces.length - 3}</span>`);
+    return `<span class="q-mini">${cells.join('')}</span>`;
+  }
+
+  function renderQuantumBoard() {
+    const boardEl = $('board');
+    boardEl.classList.toggle('previewing', !!ui.q.preview);
+    const bottom = bottomColor();
+    const ov = QC.overlay(shownBoards());
+    const dests = canMove() && !ui.q.preview ? quantumDests() : new Set();
+    const h = hoveredOption();
+    const lastTo = h ? h.to : game.lastMove && game.lastMove.to;
+    const cells = [];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const r = bottom === 'w' ? 7 - row : row;
+        const f = bottom === 'w' ? col : 7 - col;
+        const name = GC.sq(r, f);
+        const cls = ['sq', (r + f) % 2 === 0 ? 'dark' : 'light'];
+        if (dests.has(name)) cls.push('dest');
+        if (name === ui.q.dest) cls.push('selected');
+        else if (name === lastTo) cls.push('last-to');
+        let html = quantumSquare(ov.squares[QC.sqIndex(name)], ov.total);
+        if (col === 0) html += `<span class="coord rank">${r + 1}</span>`;
+        if (row === 7) html += `<span class="coord file">${GC.FILES[f]}</span>`;
+        cells.push(`<div class="${cls.join(' ')}" data-sq="${name}">${html}</div>`);
+      }
+    }
+    boardEl.innerHTML = cells.join('');
+    renderPopover();
+  }
+
+  function renderPopover() {
+    const pop = $('q-popover');
+    const dest = ui.q.dest;
+    if (!dest || !ui.q.options.length) { pop.hidden = true; return; }
+    const { x, y } = screenPos(dest);
+    pop.style.left = x < 4 ? `${(x + 1) * 12.5}%` : '';
+    pop.style.right = x < 4 ? '' : `${(8 - x) * 12.5}%`;
+    pop.style.top = y < 4 ? `${y * 12.5}%` : '';
+    pop.style.bottom = y < 4 ? '' : `${(7 - y) * 12.5}%`;
+    const id = `${dest}|${game.moveCount}`;
+    if (pop.dataset.for !== id) {
+      pop.dataset.for = id;
+      pop.innerHTML = `<div class="card-label">announce → ${dest}</div>` + ui.q.options.map((o, i) => `
+        <button class="q-option" data-i="${i}">
+          <kbd>${i + 1}</kbd>
+          <span class="label">${escapeHtml(QC.flagLabel(o))} <span class="san">${escapeHtml(QC.notation(o))}</span></span>
+          <span class="count">${escapeHtml(plural(o.boards.length, 'board'))}</span>
+        </button>`).join('') + `<div class="meta">1–${ui.q.options.length} to play · esc to cancel</div>`;
+    }
+    pop.hidden = false;
+  }
+
+  $('q-popover').addEventListener('mouseover', (e) => {
+    const b = e.target.closest('.q-option');
+    const i = b ? Number(b.dataset.i) : null;
+    if (i === ui.q.hover) return;
+    ui.q.hover = i;
+    renderQuantumBoard();
+    renderQuantumPanel();
+    setHint();
+  });
+  $('q-popover').addEventListener('mouseleave', () => {
+    if (ui.q.hover === null) return;
+    ui.q.hover = null;
+    renderQuantumBoard();
+    renderQuantumPanel();
+    setHint();
+  });
+  $('q-popover').addEventListener('click', (e) => {
+    const b = e.target.closest('.q-option');
+    if (b) playAnnouncement(ui.q.options[Number(b.dataset.i)]);
+  });
+
+  function onQuantumClick(name) {
+    if (ui.q.preview) { ui.q.preview = null; renderGame(false); return; }
+    const dests = canMove() ? quantumDests() : new Set();
+    if (dests.has(name) && name !== ui.q.dest) {
+      ui.q.dest = name;
+      ui.q.options = QC.optionsFor(game.boards, name);
+    } else {
+      Object.assign(ui.q, { dest: null, options: [] });
+    }
+    ui.q.hover = null;
+    $('q-popover').dataset.for = '';
+    renderGame(false);
+  }
+
+  const CLAIM_BUTTONS = [['stalemate', 'stalemate'], ['threefold', '3-fold'], ['fifty', '50-move']];
+
+  function renderQuantumPanel() {
+    const total = game.boards.length;
+    $('q-count').textContent = plural(total, 'board');
+    const h = hoveredOption();
+    $('q-mode').textContent = ui.q.preview
+      ? `previewing board #${game.boards.indexOf(ui.q.preview) + 1} · click it again or press esc`
+      : h ? `preview after ${QC.notation(h)}: ${plural(h.boards.length, 'board')}`
+      : total === 1 ? 'showing the only board' : 'all boards overlaid · % = share of boards';
+
+    const claims = $('q-claims');
+    claims.innerHTML = '';
+    for (const [kind, label] of CLAIM_BUTTONS) {
+      const n = game.status === 'playing' ? QC.claimBoards(game.boards, kind).length : 0;
+      const b = document.createElement('button');
+      b.innerHTML = `${label}${n ? ` <span class="n">${n.toLocaleString()}</span>` : ''}`;
+      b.disabled = !n || !canMove();
+      b.title = n
+        ? `Claim ${QC.CLAIMS[kind].label}: collapse to the ${plural(n, 'board')} where it holds and draw`
+        : `Claim ${QC.CLAIMS[kind].label}: no board allows it right now`;
+      b.onclick = () => claimDraw(kind, n);
+      claims.appendChild(b);
+    }
+
+    $('boards-note').textContent = `· ${total.toLocaleString()} · click to preview`;
+    const flip = bottomColor() === 'b';
+    const html = game.boards.slice(0, ui.q.thumbs).map((board, i) => {
+      const b = QC.placement(board);
+      const cells = [];
+      for (let k = 0; k < 64; k++) {
+        const idx = flip ? 63 - k : k;
+        const dark = ((idx >> 3) + (idx & 7)) % 2 === 1;
+        cells.push(`<span class="${dark ? 'd' : 'l'}">${b[idx] ? pieceHtml(b[idx]) : ''}</span>`);
+      }
+      const reps = QC.repetitions(board), clock = QC.fiftyClock(board);
+      const extra = [reps > 1 ? `seen ${reps}×` : '', clock >= 20 ? `${Math.floor(clock / 2)}/50` : ''].filter(Boolean).join(' · ');
+      return `<button class="thumb${board === ui.q.preview ? ' active' : ''}" data-i="${i}" title="Board #${i + 1}: position seen ${reps}× · ${clock} plies since a capture or pawn move">
+        <span class="thumb-grid">${cells.join('')}</span><span class="thumb-label">#${i + 1}${extra ? ' · ' + extra : ''}</span></button>`;
+    });
+    if (total > ui.q.thumbs) html.push(`<button class="more">show more (${(total - ui.q.thumbs).toLocaleString()} hidden)</button>`);
+    $('thumbs').innerHTML = html.join('');
+  }
+
+  $('thumbs').addEventListener('click', (e) => {
+    if (e.target.closest('.more')) { ui.q.thumbs += 48; renderQuantumPanel(); return; }
+    const t = e.target.closest('.thumb');
+    if (!t) return;
+    const board = game.boards[Number(t.dataset.i)];
+    Object.assign(ui.q, { dest: null, options: [], hover: null, preview: ui.q.preview === board ? null : board });
+    renderGame(false);
+  });
+
+  function squareBreakdown(name) {
+    const ov = QC.overlay(shownBoards());
+    const info = ov.squares[QC.sqIndex(name)];
+    if (!info.pieces.length) return `<strong>${name}</strong> empty`;
+    const parts = info.pieces.map((x) => `${pieceName(x.piece)} ${percent(x.count, ov.total)}`);
+    if (info.empty) parts.push(`empty ${percent(info.empty, ov.total)}`);
+    return `<strong>${name}</strong> ${escapeHtml(parts.join(' · '))}`;
+  }
+
+  function quantumHint() {
+    const h = hoveredOption();
+    if (h) {
+      const parts = [`<strong>${escapeHtml(QC.notation(h))}</strong> leaves ${plural(h.boards.length, 'board')}.`];
+      if (h.flag === 'checkmate') parts.push('<strong>Checkmate: this wins!</strong>');
+      return parts.join(' ');
+    }
+    if (ui.message) return `<span class="error">${escapeHtml(ui.message)}</span>`;
+    if (game.status === 'over') {
+      return isLocal() || net.you ? `Press <strong>${isLocal() ? 'restart' : 'rematch'}</strong> to play again.` : '';
+    }
+    const check = game.lastMove && game.lastMove.flag === 'check'
+      ? `<strong>Check!</strong> ${NAME[game.turn]} is in check on every board. ` : '';
+    if (!canMove()) return check + (!net.you && !isLocal() ? 'You’re watching this game.' : `Waiting for ${NAME[game.turn]} to move…`);
+    if (!quantumDests().size) return check + 'No legal move on any board: <strong>claim stalemate</strong>.';
+    if (ui.q.dest) return check + 'Hover an announcement to see the boards it leaves, then click it.';
+    return check + 'Click a highlighted square to announce a move there. Hover any square for its odds.';
+  }
+
+  async function playAnnouncement(opt) {
+    const input = { to: opt.to, capture: opt.capture, flag: opt.flag };
+    clearSelection();
+    if (isLocal()) {
+      const res = GC.applyMove(local, input);
+      if (!res.ok) { ui.message = res.error; renderGame(false); return; }
+      pushUndo();
+      local = res.state;
+      saveLocal();
+      renderGame(false);
+      return;
+    }
+    renderGame(false);
+    try { await post('api/move', Object.assign({ token: net.token }, input)); }
+    catch (e) { ui.message = e.message; renderGame(false); }
+  }
+
+  async function claimDraw(kind, n) {
+    const c = QC.CLAIMS[kind];
+    const total = game.boards.length;
+    const msg = n < total
+      ? `Claim ${c.label}? Only ${plural(n, 'board')} of ${total.toLocaleString()} qualify: the rest disappear and the game is drawn.`
+      : `Claim ${c.label}? The game ends in a draw.`;
+    if (!confirm(msg)) return;
+    clearSelection();
+    if (isLocal()) {
+      const res = GC.claim(local, kind);
+      if (!res.ok) { ui.message = res.error; renderGame(false); return; }
+      pushUndo();
+      local = res.state;
+      saveLocal();
+      renderGame(false);
+      return;
+    }
+    try { await post('api/claim', { token: net.token, kind }); }
+    catch (e) { ui.message = e.message; renderGame(false); }
+  }
+
+  // ======================================================================
   // Local (hot-seat) persistence
   // ======================================================================
   function saveLocal() { sset('localStorage', LOCAL_KEY, JSON.stringify(local)); }
   function loadLocal() {
     try {
       const g = JSON.parse(sget('localStorage', LOCAL_KEY));
-      if (g && Array.isArray(g.board) && g.board.length === 8 && g.turn && GC.getVariant(g.variant)) {
+      const boardsOk = g && (isQuantum(g) ? Array.isArray(g.boards) && g.boards.length > 0 : Array.isArray(g.board) && g.board.length === 8);
+      if (boardsOk && g.turn && GC.getVariant(g.variant)) {
         if (typeof g.gravity === 'number') g.gravity = g.gravity > 0 ? 'h' : 'a'; // saved before directions were named
         return g;
       }

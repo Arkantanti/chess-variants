@@ -61,3 +61,36 @@ test('two players join, move, and a spectator cannot move', async () => {
     proc.kill();
   }
 });
+
+test('quantum chess over HTTP: announcements, illegal claims, checkmate', async () => {
+  const { proc, base } = await startServer();
+  try {
+    const post = async (p, body) => {
+      const r = await fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: r.status, data: await r.json() };
+    };
+    const white = 'qwhitetoken1', black = 'qblacktoken2';
+    assert.equal((await post('/api/create', { token: white, variant: 'quantum' })).status, 200);
+    assert.equal((await post('/api/join', { token: black })).data.color, 'b');
+    const say = (token, to, flag = 'quiet', capture = false) => post('/api/move', { token, to, flag, capture });
+
+    assert.equal((await say(white, 'f3')).status, 200);
+    let state = await (await fetch(`${base}/api/state?token=${white}`)).json();
+    assert.equal(state.game.boards.length, 2, 'pawn and knight boards');
+    assert.equal((await post('/api/claim', { token: black, kind: 'threefold' })).status, 400);
+    assert.equal((await post('/api/claim', { token: white, kind: 'stalemate' })).status, 409, 'not your turn');
+    assert.equal((await say(black, 'e5')).status, 200);
+    assert.equal((await say(white, 'e4', 'check')).status, 400, 'matches no board');
+    assert.equal((await say(white, 'g4')).status, 200);
+    assert.equal((await say(black, 'h4', 'checkmate')).status, 200);
+    state = await (await fetch(`${base}/api/state?token=${white}`)).json();
+    assert.equal(state.game.status, 'over');
+    assert.equal(state.game.winner, 'b');
+    assert.equal((await post('/api/rematch', { token: white })).status, 200);
+    state = await (await fetch(`${base}/api/state?token=${white}`)).json();
+    assert.equal(state.game.variant, 'quantum');
+    assert.equal(state.game.boards.length, 1);
+  } finally {
+    proc.kill();
+  }
+});
