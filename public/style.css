@@ -243,6 +243,7 @@ button.ghost { background: transparent; }
 .vc-rank > span:nth-child(even) { background: var(--dark); }
 .vc-rank .piece { font-size: 9cqw; }
 .vc-arrow { color: var(--steel); font: 20px/1 var(--mono); }
+.vc-arrow.cycle { font-size: 15px; letter-spacing: -1px; white-space: nowrap; }
 
 .vc-rules summary {
   cursor: pointer;
@@ -331,6 +332,10 @@ button.ghost { background: transparent; }
 }
 .gravity-edge.right { right: -10px; }
 .gravity-edge.left { left: -10px; }
+.gravity-edge.up,
+.gravity-edge.down { top: auto; bottom: auto; left: var(--s2); right: var(--s2); width: auto; height: 3px; }
+.gravity-edge.up { top: -6px; }
+.gravity-edge.down { bottom: -6px; }
 
 .board {
   container-type: inline-size;

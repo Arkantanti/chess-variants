@@ -14,6 +14,14 @@ Chess with a twist. Pick a variant on the home screen, tune its options, and pla
 - A king or rook that gravity has moved loses its castling right. You still can't castle out of or through an attacked square.
 - If the side to move has no moves at all, it's a draw.
 
+### Gravity rotating · `gravity`
+
+Same rules as *Gravity sideways flip*, except gravity doesn't just flip — it **turns**:
+
+- Gravity starts pulling **right** (toward the h-file, from White's seat).
+- **Every N moves it turns to the next direction: right → up → left → down**, then repeats (N chosen on the home screen, default 7, range 1–99). Up = toward rank 8 (Black's side), down = toward rank 1.
+- With vertical gravity, non-pawn pieces fall along their **file** until they hit another piece or the edge. Pawns still never fall and act as walls, so a piece can drop deep into enemy territory once a pawn moves out of its way.
+
 The UI previews where your piece will land (hover a highlighted square), shows the gravity direction, and counts down to the next flip.
 
 **No dependencies.** Plain HTML/CSS/JS in the browser plus a small Node server (Node 18+). No `npm install` needed.
@@ -123,6 +131,7 @@ You've been handed this repo so two people can play one game. Do this:
 Rules live in exactly one place — `public/game.js` — and the server re-validates every move with it. The flip interval is already a per-game option (`options.flipEvery`). To add a **new variant**, add an entry to `VARIANTS` (id, name, tags, blurb, options spec, rules text) and branch on `state.variant` in `applyMove` / `pieceMoves`; the home screen builds its menu and option inputs from that list automatically. Add tests in `test/engine.test.js`.
 
 Interpretation decisions already made (change only if the players ask):
+- Gravity directions are stored as the board edge they pull toward: `'h'`, `'8'`, `'a'`, `'1'`. Each variant's `cycle` lists the order (`['h','a']` for sideways flip, `['h','8','a','1']` for rotating); the direction after `k` moves is `cycle[floor(k / N) % cycle.length]`.
 - Gravity is applied after **every** move, including the move that flips it (with the default N = 7 the flip happens on moves 7, 14, 21… and the new direction is applied immediately).
 - Pawns are walls; nothing is captured by falling — pieces just stop against the first piece in the way.
 - On the move that captures a king the game ends immediately (no gravity applied).

@@ -36,7 +36,23 @@
   const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const shareLink = () => location.origin + location.pathname + '#/play';
-  const optionsSummary = (g) => `flips every ${plural(g.flipEvery, 'move')}`;
+  const variantOf = (g) => GC.getVariant(g.variant) || GC.VARIANTS[0];
+  const verbOf = (g) => variantOf(g).verb;                       // 'flips' | 'turns'
+  const optionsSummary = (g) => `${verbOf(g)} every ${plural(g.flipEvery, 'move')}`;
+
+  // Gravity direction (board edge it pulls toward) → how it looks/reads.
+  const ARROW = { right: '→', left: '←', up: '↑', down: '↓' };
+  const GRAVITY_TEXT = { h: 'toward the h-file', a: 'toward the a-file', 8: 'toward rank 8', 1: 'toward rank 1' };
+  const GRAVITY_SIDE = { h: 'kingside', a: 'queenside', 8: 'Black’s side', 1: 'White’s side' };
+  /** Which way gravity `dir` points on screen, given who sits at the bottom. */
+  function screenDir(dir) {
+    const [dr, df] = GC.GRAVITY[dir];
+    const s = bottomColor() === 'w' ? 1 : -1;
+    if (df) return df * s > 0 ? 'right' : 'left';
+    return dr * s > 0 ? 'up' : 'down';
+  }
+  /** White's-seat arrow for a direction (used where there is no board orientation). */
+  const seatArrow = (dir) => ({ h: '→', a: '←', 8: '↑', 1: '↓' }[dir]);
 
   function bottomColor() {
     const base = !isLocal() && net.you === 'b' ? 'b' : 'w';
@@ -200,6 +216,9 @@
 
   // Little illustration: one rank after gravity has pulled pieces to the h-file.
   const ART = [null, null, 'wP', null, 'bN', 'wB', 'bQ', 'wK'];
+  const vcArrows = (v) => v.cycle.length === 2
+    ? `<span class="vc-arrow">${seatArrow(v.cycle[0])}</span>`
+    : `<span class="vc-arrow cycle" title="gravity cycle">${v.cycle.map(seatArrow).join(' ')}</span>`;
 
   function buildVariantCards() {
     const list = $('variant-list');
@@ -224,7 +243,7 @@
           <h2>${escapeHtml(v.name)}</h2>
           <div class="chips">${v.tags.map((t) => `<span class="chip tag">${escapeHtml(t)}</span>`).join(' ')}</div>
         </div>
-        <div class="vc-art" aria-hidden="true"><div class="vc-rank">${art}</div><span class="vc-arrow">→</span></div>
+        <div class="vc-art" aria-hidden="true"><div class="vc-rank">${art}</div>${vcArrows(v)}</div>
         <p class="vc-blurb">${escapeHtml(v.blurb)}</p>
         <details class="vc-rules"><summary>rules</summary><ul class="rules-list"></ul></details>
         <div class="vc-options">${fields}</div>
@@ -368,18 +387,21 @@
   }
 
   function renderGravity(animate) {
-    const towardH = game.gravity > 0;
-    const screenRight = towardH === (bottomColor() === 'w');
-    $('gravity-arrow').textContent = screenRight ? '→' : '←';
-    $('gravity-edge').className = 'gravity-edge ' + (screenRight ? 'right' : 'left');
-    $('gravity-text').textContent = towardH ? 'Pulling toward the h-file' : 'Pulling toward the a-file';
+    const dir = game.gravity;
+    const onScreen = screenDir(dir);
+    $('gravity-arrow').textContent = ARROW[onScreen];
+    $('gravity-edge').className = 'gravity-edge ' + onScreen;
+    $('gravity-text').textContent = 'Pulling ' + GRAVITY_TEXT[dir];
 
     const every = game.flipEvery;
     const done = game.moveCount % every;
     const left = every - done;
+    const verb = verbOf(game);
+    const turning = variantOf(game).cycle.length > 2;
+    const next = turning ? ` ${ARROW[screenDir(GC.nextGravity(game))]}` : '';
     $('flip-text').textContent = game.status !== 'playing'
-      ? `${towardH ? 'kingside' : 'queenside'} · ${optionsSummary(game)}`
-      : `${towardH ? 'kingside' : 'queenside'} · ` + (left === 1 ? 'flips after the next move!' : `flips after ${left} more moves`);
+      ? `${GRAVITY_SIDE[dir]} · ${optionsSummary(game)}`
+      : `${GRAVITY_SIDE[dir]} · ` + (left === 1 ? `${verb}${next} after the next move!` : `${verb}${next} after ${left} more moves`);
 
     const meter = $('flip-meter');
     meter.innerHTML = '';
@@ -502,7 +524,7 @@
     if (!game.history.length) {
       const li = document.createElement('li');
       li.className = 'empty';
-      li.textContent = `no moves yet · gravity flips after move ${game.flipEvery}`;
+      li.textContent = `no moves yet · gravity ${verbOf(game)} after move ${game.flipEvery}`;
       ol.appendChild(li);
       return;
     }
@@ -510,7 +532,7 @@
       const li = document.createElement('li');
       if (h.flipped) li.classList.add('flip');
       const fx = [];
-      if (h.flipped) fx.push('⇄ flip');
+      if (h.flipped) fx.push(variantOf(game).cycle.length > 2 ? `${ARROW[screenDir(h.gravityDir)]} turn` : '⇄ flip');
       if (h.gravity.length) fx.push('↯' + h.gravity.length);
       li.innerHTML = `<span class="n">${h.n}.</span><span class="dot ${h.color}"></span><span>${escapeHtml(h.san)}</span><span class="fx">${fx.join(' ')}</span>`;
       if (h.gravity.length) li.title = 'Gravity moved: ' + h.gravity.map((g) => `${g.from}→${g.to}`).join(', ');
@@ -594,7 +616,7 @@
     else parts.push(`Stays on <strong>${land}</strong>.`);
     const others = rec.gravity.filter((g) => g.from !== rec.to).length;
     if (others) parts.push(`${plural(others, 'other piece')} will slide.`);
-    if (rec.flipped) parts.push('<strong>Gravity flips on this move!</strong>');
+    if (rec.flipped) parts.push(`<strong>Gravity ${verbOf(game)} ${ARROW[screenDir(rec.gravityDir)]} on this move!</strong>`);
     setHint(parts.join(' '));
   }
 
@@ -721,7 +743,10 @@
   function loadLocal() {
     try {
       const g = JSON.parse(sget('localStorage', LOCAL_KEY));
-      if (g && Array.isArray(g.board) && g.board.length === 8 && g.turn && GC.getVariant(g.variant)) return g;
+      if (g && Array.isArray(g.board) && g.board.length === 8 && g.turn && GC.getVariant(g.variant)) {
+        if (typeof g.gravity === 'number') g.gravity = g.gravity > 0 ? 'h' : 'a'; // saved before directions were named
+        return g;
+      }
     } catch (e) { /* ignore */ }
     return null;
   }

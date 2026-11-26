@@ -13,7 +13,15 @@
  *    Pawns ignore gravity and act as walls.
  *  - Gravity starts pointing toward the h-file (kingside, "to the right" from
  *    White's seat). After every FLIP_EVERY moves (one move = one player's turn)
- *    it flips; the flipped gravity is applied immediately after that move.
+ *    it changes direction; the new gravity is applied immediately after that move.
+ *
+ * Variants differ only in the cycle of directions gravity goes through:
+ *  - gravity-sideways-flip: h-file, a-file, repeat (pieces slide along ranks).
+ *  - gravity-rotating:      h-file, rank 8, a-file, rank 1, repeat — i.e.
+ *    right, up, left, down from White's seat. Vertical gravity slides pieces
+ *    along their file; pawns still never fall and act as walls.
+ *
+ * Directions are named after the board edge they pull toward: 'h', '8', 'a', '1'.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -39,16 +47,21 @@
   const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 
+  /** Gravity directions as [dRank, dFile], keyed by the edge they pull toward. */
+  const GRAVITY = { h: [0, 1], 8: [1, 0], a: [0, -1], 1: [-1, 0] };
+
   /*
    * Variant registry. The home screen lists these; `options` become inputs.
-   * Every variant currently runs on the gravity engine below; a future variant
-   * can branch on state.variant inside applyMove / pieceMoves.
+   * Every variant currently runs on the gravity engine below and differs only in
+   * `cycle`; a future variant can branch on state.variant inside applyMove / pieceMoves.
    */
   const VARIANTS = [
     {
       id: 'gravity-sideways-flip',
       name: 'Gravity sideways flip',
       tags: ['gravity'],
+      cycle: ['h', 'a'],  // directions gravity steps through (see GRAVITY)
+      verb: 'flips',      // how the UI describes a change of direction
       blurb: 'After every move, pieces slide sideways along their rank. The pull flips every few moves. Capture the king to win.',
       options: [
         { key: 'flipEvery', label: 'Gravity flips every', unit: 'moves', min: 1, max: 99, default: FLIP_EVERY },
@@ -63,11 +76,46 @@
         'If the side to move has no moves at all, the game is a draw.',
       ],
     },
+    {
+      id: 'gravity-rotating',
+      name: 'Gravity rotating',
+      tags: ['gravity'],
+      cycle: ['h', '8', 'a', '1'],
+      verb: 'turns',
+      blurb: 'After every move, pieces fall toward one edge of the board. Every few moves the pull turns: right, up, left, down. Capture the king to win.',
+      options: [
+        { key: 'flipEvery', label: 'Gravity turns every', unit: 'moves', min: 1, max: 99, default: FLIP_EVERY },
+      ],
+      rules: (o) => [
+        'Normal chess moves, castling, en passant and promotion.',
+        '<strong>Gravity:</strong> after every move, all pieces <em>except pawns</em> (both colours) fall toward the edge gravity points at, until they hit another piece or the edge. Pawns don’t fall and act as walls.',
+        'Gravity starts pulling <strong>right</strong> (toward the h-file, from White’s seat).',
+        `Every <strong>${o.flipEvery} move${o.flipEvery === 1 ? '' : 's'}</strong> (one move = one player’s turn) it turns to the next direction: <strong>right → up → left → down</strong>, then repeats. Up is toward rank 8 (Black’s side), down toward rank 1. The new direction applies right after that move.`,
+        'With vertical gravity pieces slide along their file, so a piece can drop deep into enemy territory once a pawn gets out of the way.',
+        '<strong>No check, no checkmate.</strong> You may leave your king attacked. You win by <strong>capturing the enemy king</strong>.',
+        'A king or rook that gravity has moved loses its castling right. You still can’t castle out of or through an attacked square.',
+        'If the side to move has no moves at all, the game is a draw.',
+      ],
+    },
   ];
   const DEFAULT_VARIANT = VARIANTS[0].id;
 
   function getVariant(id) {
     return VARIANTS.find((v) => v.id === id) || null;
+  }
+
+  const cycleOf = (state) => (getVariant(state.variant) || VARIANTS[0]).cycle;
+
+  /** Gravity direction in effect after `moveCount` moves. */
+  function gravityAt(state, moveCount) {
+    const cycle = cycleOf(state);
+    return cycle[Math.floor(moveCount / state.flipEvery) % cycle.length];
+  }
+
+  /** Direction gravity will take at the next change. */
+  function nextGravity(state) {
+    const cycle = cycleOf(state);
+    return cycle[(cycle.indexOf(state.gravity) + 1) % cycle.length];
   }
 
   /** Clamp/complete user-supplied options against the variant's option spec. */
@@ -99,7 +147,7 @@
       board,              // board[rank][file], rank 0 = rank "1", file 0 = "a"
       turn: 'w',
       moveCount: 0,       // number of single-player moves made so far
-      gravity: 1,         // +1 = toward h-file (kingside), -1 = toward a-file
+      gravity: getVariant(variant).cycle[0], // edge gravity pulls toward: 'h' | '8' | 'a' | '1'
       flipEvery: options.flipEvery,
       enPassant: null,    // square a pawn may capture onto en passant, e.g. "e3"
       status: 'playing',  // 'playing' | 'over'
@@ -245,25 +293,27 @@
   }
 
   /**
-   * Slide all non-pawn pieces along their rank in direction `dir`.
+   * Pull all non-pawn pieces toward the edge `dir` ('h' | '8' | 'a' | '1') along
+   * their rank (sideways) or file (vertical).
    * Pieces nearest the "floor" settle first so pieces stack up against each other.
    * Mutates `board`; returns the list of slides [{from, to}].
    */
   function applyGravity(board, dir) {
+    const [dr, df] = GRAVITY[dir];
+    const squares = [];
+    for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) squares.push([r, f]);
+    squares.sort((x, y) => (y[0] * dr + y[1] * df) - (x[0] * dr + x[1] * df)); // floor first
     const slides = [];
-    const order = dir > 0 ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
-    for (let r = 0; r < 8; r++) {
-      for (const f of order) {
-        const p = board[r][f];
-        if (!p || p.t === 'P') continue;
-        let nf = f;
-        while (inside(r, nf + dir) && !board[r][nf + dir]) nf += dir;
-        if (nf !== f) {
-          board[r][nf] = p;
-          board[r][f] = null;
-          p.m = true;
-          slides.push({ from: sq(r, f), to: sq(r, nf) });
-        }
+    for (const [r, f] of squares) {
+      const p = board[r][f];
+      if (!p || p.t === 'P') continue;
+      let nr = r, nf = f;
+      while (inside(nr + dr, nf + df) && !board[nr + dr][nf + df]) { nr += dr; nf += df; }
+      if (nr !== r || nf !== f) {
+        board[nr][nf] = p;
+        board[r][f] = null;
+        p.m = true;
+        slides.push({ from: sq(r, f), to: sq(nr, nf) });
       }
     }
     return slides;
@@ -347,8 +397,9 @@
       s.winner = piece.c;
       s.reason = 'king captured';
     } else {
-      if (s.moveCount % s.flipEvery === 0) {
-        s.gravity = -s.gravity;
+      const g = gravityAt(s, s.moveCount);
+      if (g !== s.gravity) {
+        s.gravity = g;
         rec.flipped = true;
       }
       rec.gravityDir = s.gravity;
@@ -384,7 +435,7 @@
   }
 
   return {
-    FLIP_EVERY, FILES, VARIANTS, DEFAULT_VARIANT, sq, parse, other,
-    getVariant, normalizeOptions, newGame, legalMoves, movesFrom, applyMove, applyGravity, isAttacked, resign, landingSquare,
+    FLIP_EVERY, FILES, VARIANTS, DEFAULT_VARIANT, GRAVITY, sq, parse, other,
+    getVariant, normalizeOptions, gravityAt, nextGravity, newGame, legalMoves, movesFrom, applyMove, applyGravity, isAttacked, resign, landingSquare,
   };
 });

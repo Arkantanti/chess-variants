@@ -26,7 +26,7 @@ function play(s, ...moves) {
 
 test('starting position: gravity points toward h-file and nothing slides yet', () => {
   const s = GC.newGame();
-  assert.equal(s.gravity, 1);
+  assert.equal(s.gravity, 'h');
   assert.equal(s.turn, 'w');
   assert.equal(GC.legalMoves(s).length, 20);
 });
@@ -50,9 +50,9 @@ test('pawns ignore gravity and act as walls', () => {
 
 test('gravity flips after the 7th move and applies immediately', () => {
   let s = play(GC.newGame(), 'a2-a3', 'a7-a6', 'b2-b3', 'b7-b6', 'c2-c3', 'c7-c6');
-  assert.equal(s.gravity, 1);
+  assert.equal(s.gravity, 'h');
   s = play(s, 'g1-f3'); // 7th move
-  assert.equal(s.gravity, -1);
+  assert.equal(s.gravity, 'a');
   assert.equal(s.lastMove.flipped, true);
   assert.equal(at(s, 'd3'), 'wN', 'knight falls left onto the c3 pawn');
   assert.equal(at(s, 'g1'), 'wR', 'h1 rook falls left into the gap');
@@ -60,9 +60,9 @@ test('gravity flips after the 7th move and applies immediately', () => {
   // flips back after move 14
   s = play(s, 'h7-h6', 'h2-h3', 'g7-g6', 'g2-g3', 'f7-f6', 'f2-f3');
   assert.equal(s.moveCount, 13);
-  assert.equal(s.gravity, -1);
+  assert.equal(s.gravity, 'a');
   s = play(s, 'e7-e6');
-  assert.equal(s.gravity, 1);
+  assert.equal(s.gravity, 'h');
 });
 
 test('no check: you may move into attack, and capturing the king wins', () => {
@@ -118,11 +118,64 @@ test('flip interval is a variant option and is clamped', () => {
   assert.equal(GC.newGame('gravity-sideways-flip', { flipEvery: 500 }).flipEvery, 99);
   assert.equal(GC.newGame('gravity-sideways-flip', { flipEvery: 'x' }).flipEvery, 7);
   let s = play(GC.newGame('gravity-sideways-flip', { flipEvery: 2 }), 'a2-a3');
-  assert.equal(s.gravity, 1);
+  assert.equal(s.gravity, 'h');
   s = play(s, 'a7-a6');
-  assert.equal(s.gravity, -1, 'flips after move 2');
+  assert.equal(s.gravity, 'a', 'flips after move 2');
   s = play(s, 'b2-b3', 'b7-b6');
-  assert.equal(s.gravity, 1, 'flips back after move 4');
+  assert.equal(s.gravity, 'h', 'flips back after move 4');
+});
+
+test('rotating gravity: right, up, left, down, repeat', () => {
+  let s = GC.newGame('gravity-rotating', { flipEvery: 1 });
+  assert.equal(s.gravity, 'h');
+  const seen = [];
+  for (const m of ['a2-a3', 'a7-a6', 'b2-b3', 'b7-b6', 'c2-c3']) {
+    s = play(s, m);
+    seen.push(s.gravity);
+    assert.equal(s.lastMove.flipped, true);
+  }
+  assert.deepEqual(seen, ['8', 'a', '1', 'h', '8']);
+  assert.equal(GC.nextGravity(s), 'a');
+  const t = GC.newGame('gravity-rotating', { flipEvery: 3 });
+  assert.deepEqual([0, 2, 3, 5, 6, 9, 12].map((n) => GC.gravityAt(t, n)), ['h', 'h', '8', '8', 'a', '1', 'h']);
+});
+
+test('vertical gravity slides pieces along their file; pawns are walls', () => {
+  // Turn gravity "up" (toward rank 8) on the first move.
+  let s = setup({ d1: 'wR', d5: 'bP', g2: 'wN', a8: 'bK', h1: 'wK' }, { variant: 'gravity-rotating', flipEvery: 1 });
+  s = play(s, 'h1-h2');
+  assert.equal(s.gravity, '8');
+  assert.equal(at(s, 'd4'), 'wR', 'rook rises until the d5 pawn');
+  assert.equal(at(s, 'g8'), 'wN', 'knight rises to the top edge');
+  assert.equal(at(s, 'h8'), 'wK', 'king rises too');
+  assert.equal(at(s, 'd5'), 'bP');
+  // Next move turns gravity left, then down.
+  s = play(s, 'a8-b8');
+  assert.equal(s.gravity, 'a');
+  assert.deepEqual(['a8', 'b8', 'c8'].map((q) => at(s, q)), ['bK', 'wN', 'wK']);
+  assert.equal(at(s, 'a4'), 'wR');
+  s = play(s, 'a4-a5');
+  assert.equal(s.gravity, '1');
+  assert.deepEqual(['a1', 'b1', 'c1'].map((q) => at(s, q)), ['wR', 'wN', 'wK']);
+  assert.equal(at(s, 'a2'), 'bK', 'king stacks on top of the rook');
+});
+
+test('vertical gravity stacks pieces in a file', () => {
+  const b = Array.from({ length: 8 }, () => Array(8).fill(null));
+  const put = (q, c, t) => { const [r, f] = GC.parse(q); b[r][f] = { c, t, m: false }; };
+  put('e2', 'w', 'Q'); put('e5', 'b', 'R'); put('e7', 'w', 'B'); put('e4', 'w', 'P');
+  const slides = GC.applyGravity(b, '8');
+  const get = (q) => { const [r, f] = GC.parse(q); return b[r][f] && b[r][f].t; };
+  assert.deepEqual(['e8', 'e7', 'e6', 'e5', 'e4', 'e3', 'e2'].map(get), ['B', 'R', null, null, 'P', 'Q', null]);
+  assert.equal(slides.length, 3);
+});
+
+test('rotating variant is listed and keeps the interval option', () => {
+  const v = GC.getVariant('gravity-rotating');
+  assert.ok(v);
+  assert.deepEqual(v.cycle, ['h', '8', 'a', '1']);
+  assert.equal(GC.newGame('gravity-rotating').flipEvery, 7);
+  assert.equal(GC.newGame('gravity-rotating', { flipEvery: 4 }).flipEvery, 4);
 });
 
 test('rejects illegal and out-of-turn moves', () => {
